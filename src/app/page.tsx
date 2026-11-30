@@ -918,9 +918,17 @@ export default function HomePage() {
           </div>
         </div>
 
-        <p className="mx-auto rounded-full liquid-glass px-4 py-1.5 text-center text-[11px] font-medium text-stone-600">
-          {locale.sampleDisclaimer}
-        </p>
+        <div className="mx-auto flex flex-wrap items-center justify-center gap-2">
+          <p className="inline-flex items-center gap-1.5 rounded-full liquid-glass-amber px-3.5 py-1.5 text-center text-[11px] font-semibold text-amber-950">
+            <Headphones className="h-3.5 w-3.5 text-amber-800 shrink-0" />
+            <span>
+              Use headphones for better experience — prevents speaker echo and improves voice pickup.
+            </span>
+          </p>
+          <p className="rounded-full liquid-glass px-4 py-1.5 text-center text-[11px] font-medium text-stone-600">
+            {locale.sampleDisclaimer}
+          </p>
+        </div>
       </main>
 
       {/* Bottom Voice Launch Dock (cleanly anchored in-flow below cards so nothing ever overlaps) */}
