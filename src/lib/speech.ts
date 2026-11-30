@@ -193,7 +193,8 @@ export function stopPanelSpeech(): void {
 
 async function playAudioUrl(
   url: string,
-  epoch: number
+  epoch: number,
+  onPlaybackStart?: () => void
 ): Promise<{ ok: boolean; stopped: boolean; autoplayBlocked: boolean }> {
   if (epoch !== speechEpoch) {
     return { ok: true, stopped: true, autoplayBlocked: false };
@@ -201,7 +202,14 @@ async function playAudioUrl(
 
   return new Promise((resolve) => {
     let settled = false;
+    let startedNotified = false;
     let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const notifyStart = () => {
+      if (startedNotified) return;
+      startedNotified = true;
+      onPlaybackStart?.();
+    };
 
     const audio = sharedAudioPlayer ?? new Audio();
     sharedAudioPlayer = audio;
@@ -265,13 +273,18 @@ async function playAudioUrl(
             // Ignore seek reset
           }
           finish(true, true, false);
+          return;
         }
+        notifyStart();
       })
       .catch((err: unknown) => {
         const isAutoplayBlocked =
           err instanceof DOMException
             ? err.name === "NotAllowedError"
             : err instanceof Error && err.name === "NotAllowedError";
+        if (isAutoplayBlocked) {
+          notifyStart();
+        }
         finish(false, epoch !== speechEpoch, isAutoplayBlocked);
       });
   });
@@ -372,6 +385,7 @@ async function tryNeuralServerTts(
     sarvamKey?: string;
     voiceName?: string;
     sarvamSpeaker?: string;
+    onPlaybackStart?: () => void;
   } | undefined,
   epoch: number,
   abortSignal: AbortSignal
@@ -383,7 +397,7 @@ async function tryNeuralServerTts(
   if (!url) {
     return { handled: false, stopped: false, autoplayBlocked: false };
   }
-  const res = await playAudioUrl(url, epoch);
+  const res = await playAudioUrl(url, epoch, options?.onPlaybackStart);
   return {
     handled: res.ok || res.autoplayBlocked,
     stopped: res.stopped,
@@ -400,9 +414,11 @@ export async function speakAsPanel(
     sarvamKey?: string;
     voiceName?: string;
     sarvamSpeaker?: string;
+    onPlaybackStart?: () => void;
   }
 ): Promise<SpeakResult> {
   if (!text.trim()) {
+    options?.onPlaybackStart?.();
     return { played: true, stopped: false, autoplayBlocked: false };
   }
 
@@ -436,6 +452,9 @@ export async function speakAsPanel(
   }
 
   if (myEpoch !== speechEpoch || !isSpeechSynthesisSupported()) {
+    if (myEpoch === speechEpoch) {
+      options?.onPlaybackStart?.();
+    }
     return {
       played: false,
       stopped: myEpoch !== speechEpoch,
@@ -468,9 +487,16 @@ export async function speakAsPanel(
 
   return new Promise<SpeakResult>((resolve) => {
     let settled = false;
+    let startedNotified = false;
     let livenessTimer: ReturnType<typeof setInterval> | null = null;
     let maxTimeout: ReturnType<typeof setTimeout> | null = null;
     let sawSpeaking = false;
+
+    const notifyStart = () => {
+      if (startedNotified) return;
+      startedNotified = true;
+      options?.onPlaybackStart?.();
+    };
 
     const finish = (result: SpeakResult) => {
       if (settled) return;
@@ -508,9 +534,11 @@ export async function speakAsPanel(
     livenessTimer = setInterval(() => {
       if (synth.speaking || synth.pending) {
         sawSpeaking = true;
+        notifyStart();
         return;
       }
       if (Date.now() - startedAt > 1400) {
+        notifyStart();
         finish({
           played: sawSpeaking,
           stopped: false,
@@ -521,19 +549,23 @@ export async function speakAsPanel(
 
     utterance.onstart = () => {
       sawSpeaking = true;
+      notifyStart();
     };
     utterance.onend = () =>
       finish({ played: true, stopped: false, autoplayBlocked: false });
-    utterance.onerror = (ev) =>
+    utterance.onerror = (ev) => {
+      notifyStart();
       finish({
         played: false,
         stopped: ev.error === "interrupted" || ev.error === "canceled",
         autoplayBlocked: ev.error === "not-allowed",
       });
+    };
 
     try {
       synth.speak(utterance);
     } catch {
+      notifyStart();
       finish({ played: false, stopped: false, autoplayBlocked: true });
     }
   });

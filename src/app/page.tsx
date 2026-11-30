@@ -267,10 +267,10 @@ export default function HomePage() {
       return;
     }
     if (cmd.type === "start_interview") {
-      persistPrefsAndGo(cmd.exam, cmd.language ?? languageRef.current);
+      persistPrefsAndGo(cmd.exam ?? "upsc", cmd.language ?? languageRef.current);
       return;
     }
-    persistPrefsAndGo(undefined, languageRef.current);
+    persistPrefsAndGo("upsc", languageRef.current);
   }, [persistPrefsAndGo, speakTip]);
 
   const startVoiceLaunch = useCallback(async () => {

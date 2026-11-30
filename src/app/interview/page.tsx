@@ -90,15 +90,25 @@ function InterviewRoomContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
 
+  const isAutostartEntry = searchParams.get("autostart") === "1";
+
   const [language, setLanguage] = useState<LanguageCode>("en");
   const [exam, setExam] = useState<ExamType>("upsc");
-  const [phase, setPhase] = useState<InterviewPhase>("setup_exam");
+  const [phase, setPhase] = useState<InterviewPhase>(() =>
+    isAutostartEntry ? "active" : "setup_exam"
+  );
   const [micState, setMicState] = useState<MicState>("idle");
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
   const [activeQuestion, setActiveQuestion] =
     useState<ActiveQuestionState | null>(null);
-  const [setupPromptText, setSetupPromptText] = useState<string | null>(
-    LOCALES.en.welcomeAskExam
+  const [pendingStatusText, setPendingStatusText] = useState<string | null>(
+    () =>
+      isAutostartEntry
+        ? "Connecting to the interview panel and preparing Question 1…"
+        : null
+  );
+  const [setupPromptText, setSetupPromptText] = useState<string | null>(() =>
+    isAutostartEntry ? null : LOCALES.en.welcomeAskExam
   );
   const [feedbackReport, setFeedbackReport] = useState<FeedbackReport | null>(
     null
@@ -302,7 +312,8 @@ function InterviewRoomContent() {
     async (
       text: string,
       langOverride?: LanguageCode,
-      topic?: TopicCategory
+      topic?: TopicCategory,
+      onPlaybackStart?: () => void
     ): Promise<SpeakResult> => {
       const runId = sessionRunIdRef.current;
       if (!isAliveRef.current) {
@@ -311,7 +322,14 @@ function InterviewRoomContent() {
 
       const targetLang = langOverride ?? languageRef.current;
       setMicState("panel_speaking");
-      const res = await speakAsPanel(text, targetLang, getTtsOptions(topic));
+      const res = await speakAsPanel(text, targetLang, {
+        ...getTtsOptions(topic),
+        onPlaybackStart: () => {
+          if (isAliveRef.current && runId === sessionRunIdRef.current) {
+            onPlaybackStart?.();
+          }
+        },
+      });
 
       if (!isAliveRef.current) {
         return { played: false, stopped: true, autoplayBlocked: res.autoplayBlocked };
@@ -338,10 +356,16 @@ function InterviewRoomContent() {
     async (
       text: string,
       langOverride?: LanguageCode,
-      topic?: TopicCategory
+      topic?: TopicCategory,
+      onPlaybackStart?: () => void
     ) => {
       const runId = sessionRunIdRef.current;
-      const spoke = await speakPanel(text, langOverride, topic);
+      const spoke = await speakPanel(
+        text,
+        langOverride,
+        topic,
+        onPlaybackStart
+      );
       if (!isAliveRef.current || runId !== sessionRunIdRef.current) {
         return;
       }
@@ -492,6 +516,11 @@ function InterviewRoomContent() {
       setPhase("active");
       phaseRef.current = "active";
       setSetupPromptText(null);
+      setActiveQuestion(null);
+      activeQuestionRef.current = null;
+      setPendingStatusText(
+        `Board Chair Dr. A. Sharma is preparing Question 1 (${loc.examNames[chosenExam]})…`
+      );
       setAutoplayBlocked(false);
       setIsTypingMode(false);
       setTypedDraft("");
@@ -513,8 +542,6 @@ function InterviewRoomContent() {
           topic: q1.topic,
           isFollowUp: q1.isFollowUp,
         };
-        setActiveQuestion(nextQ);
-        activeQuestionRef.current = nextQ;
         silenceStageRef.current = 0;
         awaitingRephraseRef.current = false;
 
@@ -525,14 +552,35 @@ function InterviewRoomContent() {
               ? `${loc.examNames[chosenExam]} மாதிரி நேர்காணலுக்கு வரவேற்கிறோம். முதல் கேள்வி: ${nextQ.text}`
               : `Welcome to your ${loc.examNames[chosenExam]} mock panel. Question 1: ${nextQ.text}`;
 
-        await speakAndListen(q1SpokenIntro, chosenLang, nextQ.topic);
+        // Prepare voice audio BEFORE showing Q1 text so speech & text start together cleanly
+        await prefetchPanelSpeech(
+          q1SpokenIntro,
+          chosenLang,
+          getTtsOptions(nextQ.topic)
+        );
+        if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
+
+        let revealed = false;
+        const revealQ1 = () => {
+          if (revealed) return;
+          revealed = true;
+          setPendingStatusText(null);
+          setActiveQuestion(nextQ);
+          activeQuestionRef.current = nextQ;
+        };
+
+        await speakAndListen(q1SpokenIntro, chosenLang, nextQ.topic, revealQ1);
+        if (!revealed && isAliveRef.current && runId === sessionRunIdRef.current) {
+          revealQ1();
+        }
       } catch {
         if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
+        setPendingStatusText(null);
         setStatusNotice("Could not load first question. Please tap Retry.");
         setMicState("idle");
       }
     },
-    [fetchNextQuestion, speakAndListen]
+    [fetchNextQuestion, getTtsOptions, speakAndListen]
   );
 
   const handleReplayAnswers = useCallback(async () => {
@@ -569,7 +617,7 @@ function InterviewRoomContent() {
   }, [isReplayingAll, speakPanel, stopAudioPlayback]);
 
   const resetSession = useCallback(
-    async (startExamPrompt = true) => {
+    async (startImmediately = true) => {
       haltRoomActivity(false);
 
       for (const turn of turnsRef.current) {
@@ -583,6 +631,7 @@ function InterviewRoomContent() {
       turnsRef.current = [];
       setActiveQuestion(null);
       activeQuestionRef.current = null;
+      setPendingStatusText(null);
       setFeedbackReport(null);
       setLiveFinalText("");
       setLiveInterimText("");
@@ -594,16 +643,15 @@ function InterviewRoomContent() {
       awaitingRephraseRef.current = false;
       setMicState("idle");
 
-      const loc = LOCALES[languageRef.current];
-      setPhase("setup_exam");
-      phaseRef.current = "setup_exam";
-      setSetupPromptText(loc.welcomeAskExam);
-
-      if (startExamPrompt) {
-        await speakAndListen(loc.welcomeAskExam, languageRef.current);
+      if (startImmediately) {
+        await startInterviewForExam(examRef.current, languageRef.current);
+      } else {
+        setPhase("setup_exam");
+        phaseRef.current = "setup_exam";
+        setSetupPromptText(null);
       }
     },
-    [haltRoomActivity, speakAndListen]
+    [haltRoomActivity, startInterviewForExam]
   );
 
   const processCapturedUtterance = useCallback(
@@ -767,6 +815,11 @@ function InterviewRoomContent() {
         }
 
         setMicState("processing");
+        setActiveQuestion(null);
+        activeQuestionRef.current = null;
+        setPendingStatusText(
+          `Panel is reviewing your answer and preparing Question ${updatedTurns.length + 1}…`
+        );
         try {
           const nextData = await fetchNextQuestion({
             exam: examRef.current,
@@ -777,6 +830,7 @@ function InterviewRoomContent() {
           if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
 
           if (nextData.shouldEnd || !nextData.questionText) {
+            setPendingStatusText(null);
             await finishAndEvaluate(updatedTurns, examRef.current, currentLang);
             return;
           }
@@ -787,9 +841,10 @@ function InterviewRoomContent() {
             topic: nextData.topic,
             isFollowUp: nextData.isFollowUp,
           };
-
-          setActiveQuestion(nextQ);
-          activeQuestionRef.current = nextQ;
+          const nextPanelist = getPanelistForTopic(nextQ.topic);
+          setPendingStatusText(
+            `${nextPanelist.name} is getting ready to ask Question ${nextQ.questionNumber}…`
+          );
           silenceStageRef.current = 0;
 
           await prefetchPanelSpeech(
@@ -799,9 +854,26 @@ function InterviewRoomContent() {
           );
           if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
 
-          await speakAndListen(nextQ.text, currentLang, nextQ.topic);
+          let revealed = false;
+          const revealNextQ = () => {
+            if (revealed) return;
+            revealed = true;
+            setPendingStatusText(null);
+            setActiveQuestion(nextQ);
+            activeQuestionRef.current = nextQ;
+          };
+
+          await speakAndListen(nextQ.text, currentLang, nextQ.topic, revealNextQ);
+          if (
+            !revealed &&
+            isAliveRef.current &&
+            runId === sessionRunIdRef.current
+          ) {
+            revealNextQ();
+          }
         } catch {
           if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
+          setPendingStatusText(null);
           setStatusNotice(
             "Unable to load the next panel question. You can finish now or retry."
           );
@@ -1232,7 +1304,7 @@ function InterviewRoomContent() {
       customSarvamKeyRef.current = prefs.customSarvamKey;
       setSttMode(prefs.customWisprKey ? "wispr_flow" : prefs.sttMode);
 
-      setSetupPromptText(LOCALES[resolvedLang].welcomeAskExam);
+      setSetupPromptText(null);
       setSessions(loadSessions());
       setWebSpeechAvailable(isWebSpeechSttSupported());
       setIsOffline(typeof navigator !== "undefined" ? !navigator.onLine : false);
@@ -1259,14 +1331,7 @@ function InterviewRoomContent() {
       bootStartedRef.current = true;
 
       if (autostart) {
-        if (resolvedExam) {
-          await startInterviewForExam(resolvedExam, resolvedLang);
-        } else {
-          await speakAndListen(
-            LOCALES[resolvedLang].welcomeAskExam,
-            resolvedLang
-          );
-        }
+        await startInterviewForExam(resolvedExam ?? prefs.exam, resolvedLang);
       }
     });
 
@@ -1809,6 +1874,7 @@ function InterviewRoomContent() {
                   turns={turns}
                   language={language}
                   activeQuestion={activeQuestion}
+                  pendingStatusText={pendingStatusText}
                   setupPromptText={setupPromptText}
                   liveFinalText={liveFinalText}
                   liveInterimText={liveInterimText}

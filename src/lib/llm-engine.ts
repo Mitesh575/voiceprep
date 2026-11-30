@@ -120,6 +120,52 @@ function findMatchingBankItem(
   return bank.find((q) => q.topic === topic) ?? bank[0];
 }
 
+function planStructuredSlot(
+  historyLength: number,
+  targetQuestions: number
+): { topic: TopicCategory; isFollowUp: boolean } {
+  if (historyLength === 0) {
+    return { topic: "background", isFollowUp: false };
+  }
+
+  if (targetQuestions <= 2) {
+    return historyLength === 1
+      ? { topic: "situational_ethics", isFollowUp: false }
+      : { topic: "hobbies_motivation", isFollowUp: false };
+  }
+
+  if (targetQuestions <= 5) {
+    return {
+      topic: TOPIC_SEQUENCE[historyLength % TOPIC_SEQUENCE.length],
+      isFollowUp: false,
+    };
+  }
+
+  if (targetQuestions === 6) {
+    const plan: Array<{ topic: TopicCategory; isFollowUp: boolean }> = [
+      { topic: "background", isFollowUp: false },
+      { topic: "background", isFollowUp: true },
+      { topic: "district_state", isFollowUp: false },
+      { topic: "current_affairs", isFollowUp: false },
+      { topic: "situational_ethics", isFollowUp: false },
+      { topic: "hobbies_motivation", isFollowUp: false },
+    ];
+    return plan[historyLength % plan.length];
+  }
+
+  const extendedPlan: Array<{ topic: TopicCategory; isFollowUp: boolean }> = [
+    { topic: "background", isFollowUp: false },
+    { topic: "background", isFollowUp: true },
+    { topic: "district_state", isFollowUp: false },
+    { topic: "current_affairs", isFollowUp: false },
+    { topic: "current_affairs", isFollowUp: true },
+    { topic: "situational_ethics", isFollowUp: false },
+    { topic: "situational_ethics", isFollowUp: true },
+    { topic: "hobbies_motivation", isFollowUp: false },
+  ];
+  return extendedPlan[historyLength % extendedPlan.length];
+}
+
 function generateLocalNextTurn(input: NextTurnInput): NextTurnOutput {
   const { exam, language, history, targetQuestions, action } = input;
   const bank = SAMPLE_QUESTION_BANKS[exam];
@@ -161,10 +207,10 @@ function generateLocalNextTurn(input: NextTurnInput): NextTurnOutput {
     };
   }
 
+  const slot = planStructuredSlot(history.length, targetQuestions);
   const lastTurn = history[history.length - 1];
 
-  // Ask a contextual follow-up after non-follow-up answers if enough turns remain
-  if (!lastTurn.isFollowUp && history.length < targetQuestions) {
+  if (slot.isFollowUp) {
     const lowerAnswer = lastTurn.answerText.toLowerCase();
     const matchedRule = KEYWORD_FOLLOWUP_RULES.find((rule) =>
       rule.keywords.some((kw) => lowerAnswer.includes(kw))
@@ -173,31 +219,24 @@ function generateLocalNextTurn(input: NextTurnInput): NextTurnOutput {
     if (matchedRule) {
       return {
         questionText: matchedRule.followUp[language],
-        topic: lastTurn.topic,
+        topic: slot.topic,
         isFollowUp: true,
         shouldEnd: false,
         engineUsed: "local_fallback",
       };
     }
 
-    const baseItem = findMatchingBankItem(exam, lastTurn.topic);
+    const baseItem = findMatchingBankItem(exam, slot.topic);
     return {
       questionText: baseItem.defaultFollowUp[language],
-      topic: lastTurn.topic,
+      topic: slot.topic,
       isFollowUp: true,
       shouldEnd: false,
       engineUsed: "local_fallback",
     };
   }
 
-  // Advance to the next uncovered topic
-  const usedTopics = new Set(
-    history.filter((t) => !t.isFollowUp).map((t) => t.topic)
-  );
-  const nextTopic =
-    TOPIC_SEQUENCE.find((t) => !usedTopics.has(t)) ??
-    TOPIC_SEQUENCE[history.length % TOPIC_SEQUENCE.length];
-  const nextItem = findMatchingBankItem(exam, nextTopic);
+  const nextItem = findMatchingBankItem(exam, slot.topic);
 
   return {
     questionText: nextItem.question[language],
@@ -256,16 +295,9 @@ Respond with JSON: { "questionText": string, "topic": string }`;
     }
   }
 
-  const lastTurn = input.history[input.history.length - 1];
-  const shouldAskFollowUp = Boolean(
-    lastTurn && !lastTurn.isFollowUp && input.history.length < input.targetQuestions
-  );
-  const usedTopics = new Set(
-    input.history.filter((t) => !t.isFollowUp).map((t) => t.topic)
-  );
-  const nextTopic =
-    TOPIC_SEQUENCE.find((t) => !usedTopics.has(t)) ??
-    TOPIC_SEQUENCE[input.history.length % TOPIC_SEQUENCE.length];
+  const slot = planStructuredSlot(input.history.length, input.targetQuestions);
+  const shouldAskFollowUp = slot.isFollowUp;
+  const nextTopic = slot.topic;
 
   const transcriptHistory = input.history
     .map(
@@ -282,18 +314,18 @@ Respond with JSON: { "questionText": string, "topic": string }`;
     input.history.length === 0
       ? `Start the ${examName} mock interview with Question 1 on topic "background" (educational/personal background and motivation).
 ${profileLine}
-Note: Keep it welcoming yet formal. Respond with JSON: { "questionText": string, "topic": "background", "isFollowUp": false }`
-      : `Interview so far (question ${input.history.length} of ${input.targetQuestions} completed):
+Keep it formal and welcoming (1–2 short sentences, under 30 words). Respond with JSON: { "questionText": string, "topic": "background", "isFollowUp": false }`
+      : `Structured interview stage ${input.history.length + 1} of ${input.targetQuestions}:
 ${profileLine}
 ${transcriptHistory}
 
 Task:
 ${
   shouldAskFollowUp
-    ? `Ask ONE sharp, realistic follow-up probing a specific detail, district, policy, or claim from the candidate's last answer. Set "isFollowUp": true and "topic": "${lastTurn.topic}".`
-    : `Move to a fresh question on topic "${nextTopic}" (${LOCALES.en.topicNames[nextTopic]}). Set "isFollowUp": false and "topic": "${nextTopic}".`
+    ? `Briefly acknowledge the candidate's answer in 2–3 words (e.g. "Thank you."), then ask ONE sharp, realistic follow-up probing a specific detail, district, policy, or claim from their last answer. Set "isFollowUp": true and "topic": "${nextTopic}".`
+    : `Briefly transition (e.g. "Thank you. Moving to ${LOCALES.en.topicNames[nextTopic]}...") and ask ONE structured, crisp question on topic "${nextTopic}" (${LOCALES.en.topicNames[nextTopic]}). Set "isFollowUp": false and "topic": "${nextTopic}".`
 }
-Remember: Candidate may use mixed Indian English / Hindi / Tamil terms — understand them gracefully and respond strictly in the target language.
+Remember: Candidate may use mixed Indian English / Hindi / Tamil terms — understand them gracefully and respond strictly in the target language. Keep total output under 35 words.
 Respond with JSON: { "questionText": string, "topic": string, "isFollowUp": boolean }`;
 
   try {
@@ -309,12 +341,8 @@ Respond with JSON: { "questionText": string, "topic": string, "isFollowUp": bool
 
     return {
       questionText: parsed.questionText.trim(),
-      topic: TOPIC_SEQUENCE.includes(parsed.topic)
-        ? parsed.topic
-        : shouldAskFollowUp && lastTurn
-          ? lastTurn.topic
-          : nextTopic,
-      isFollowUp: Boolean(parsed.isFollowUp),
+      topic: TOPIC_SEQUENCE.includes(parsed.topic) ? parsed.topic : nextTopic,
+      isFollowUp: shouldAskFollowUp,
       shouldEnd: false,
       engineUsed: "gemini",
     };

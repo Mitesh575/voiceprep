@@ -19,6 +19,7 @@ interface ConversationFeedProps {
     topic: TopicCategory;
     isFollowUp: boolean;
   } | null;
+  pendingStatusText?: string | null;
   setupPromptText: string | null;
   liveFinalText: string;
   liveInterimText: string;
@@ -34,6 +35,7 @@ export function ConversationFeed({
   turns,
   language,
   activeQuestion,
+  pendingStatusText,
   setupPromptText,
   liveFinalText,
   liveInterimText,
@@ -300,6 +302,17 @@ export function ConversationFeed({
               </p>
             </div>
           )}
+        </div>
+      )}
+
+      {!activeQuestion && pendingStatusText && (
+        <div className="rounded-2xl liquid-glass-dark text-white p-4 ring-1 ring-amber-400/25">
+          <div className="flex items-center gap-2.5">
+            <span className="h-2.5 w-2.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+            <p className="text-sm font-medium text-stone-100">
+              {pendingStatusText}
+            </p>
+          </div>
         </div>
       )}
     </div>
