@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  Headphones,
   MessageSquareWarning,
   MicOff,
   Settings2,
@@ -78,6 +79,13 @@ export default function HomePage() {
     null
   );
   const [heardPreview, setHeardPreview] = useState("");
+  const [audioCheckState, setAudioCheckState] = useState<
+    "idle" | "checking" | "ready" | "error"
+  >("idle");
+  const [audioCheckLevel, setAudioCheckLevel] = useState(0);
+  const [audioCheckMessage, setAudioCheckMessage] = useState<string | null>(
+    null
+  );
 
   // Refs for callbacks
   const languageRef = useRef(language);
@@ -125,8 +133,20 @@ export default function HomePage() {
   });
   const autoStopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isFinalizingRef = useRef(false);
+  const audioCheckCleanupRef = useRef<(() => void) | null>(null);
 
   const locale = LOCALES[language];
+
+  const stopAudioTest = useCallback((resetStatus = false) => {
+    audioCheckCleanupRef.current?.();
+    audioCheckCleanupRef.current = null;
+    setActiveMicStream(null);
+    setAudioCheckLevel(0);
+    if (resetStatus) {
+      setAudioCheckState("idle");
+      setAudioCheckMessage(null);
+    }
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -169,6 +189,8 @@ export default function HomePage() {
     return () => {
       cancelled = true;
       if (autoStopTimerRef.current) clearTimeout(autoStopTimerRef.current);
+      audioCheckCleanupRef.current?.();
+      audioCheckCleanupRef.current = null;
       stopPanelSpeech();
       sttControllerRef.current?.abort();
       audioRecorderRef.current?.abort();
@@ -180,6 +202,7 @@ export default function HomePage() {
 
   const persistPrefsAndGo = useCallback(
     (chosenExam?: ExamType, chosenLang?: LanguageCode) => {
+      stopAudioTest(false);
       unlockAudioPlayback();
       stopPanelSpeech();
       sttControllerRef.current?.abort();
@@ -207,8 +230,150 @@ export default function HomePage() {
       }
       router.push(`/interview?${params.toString()}`);
     },
-    [router]
+    [router, stopAudioTest]
   );
+
+  const runAudioMicCheck = useCallback(async () => {
+    if (audioCheckState === "checking") {
+      stopAudioTest(true);
+      return;
+    }
+
+    if (micStateRef.current === "listening") return;
+    stopPanelSpeech();
+    unlockAudioPlayback();
+    setMicError(null);
+    setAudioCheckState("checking");
+    setAudioCheckLevel(0);
+    setAudioCheckMessage("Playing speaker chime & listening — say a word…");
+
+    // 1. Play pleasant 2-note Web Audio speaker chime immediately
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        const chimeCtx = new AudioCtx();
+        const now = chimeCtx.currentTime;
+        const playTone = (freq: number, start: number, dur: number) => {
+          const osc = chimeCtx.createOscillator();
+          const gain = chimeCtx.createGain();
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, now + start);
+          gain.gain.setValueAtTime(0.001, now + start);
+          gain.gain.exponentialRampToValueAtTime(0.11, now + start + 0.03);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + start + dur);
+          osc.connect(gain);
+          gain.connect(chimeCtx.destination);
+          osc.start(now + start);
+          osc.stop(now + start + dur);
+        };
+        playTone(523.25, 0, 0.16);
+        playTone(659.25, 0.14, 0.22);
+        setTimeout(() => void chimeCtx.close().catch(() => undefined), 700);
+      }
+    } catch {
+      // Ignore chime errors; continue with mic check
+    }
+
+    // 2. Capture live microphone permission + RMS meter for 3.5 seconds
+    if (
+      typeof navigator === "undefined" ||
+      !navigator.mediaDevices?.getUserMedia
+    ) {
+      setAudioCheckState("error");
+      setAudioCheckMessage("Microphone API unavailable in this browser.");
+      return;
+    }
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+
+      setActiveMicStream(stream);
+      let peakRms = 0;
+      let meterCtx: AudioContext | null = null;
+      let pollId: ReturnType<typeof setInterval> | null = null;
+      let doneTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const finishCheck = (passed: boolean) => {
+        if (pollId) clearInterval(pollId);
+        if (doneTimer) clearTimeout(doneTimer);
+        for (const t of stream.getTracks()) {
+          t.stop();
+        }
+        if (meterCtx) void meterCtx.close().catch(() => undefined);
+        audioCheckCleanupRef.current = null;
+        setActiveMicStream(null);
+        setAudioCheckLevel(0);
+        setAudioCheckState(passed ? "ready" : "error");
+        setAudioCheckMessage(
+          passed
+            ? "Speaker & mic working — you are ready to start."
+            : "Mic connected, but very low input. Speak closer or check OS mic level."
+        );
+      };
+
+      audioCheckCleanupRef.current = () => {
+        if (pollId) clearInterval(pollId);
+        if (doneTimer) clearTimeout(doneTimer);
+        for (const t of stream.getTracks()) {
+          t.stop();
+        }
+        if (meterCtx) void meterCtx.close().catch(() => undefined);
+      };
+
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext })
+          .webkitAudioContext;
+      if (AudioCtx) {
+        meterCtx = new AudioCtx();
+        const source = meterCtx.createMediaStreamSource(stream);
+        const analyser = meterCtx.createAnalyser();
+        analyser.fftSize = 256;
+        source.connect(analyser);
+        const samples = new Uint8Array(analyser.fftSize);
+
+        pollId = setInterval(() => {
+          analyser.getByteTimeDomainData(samples);
+          let sumSq = 0;
+          for (let i = 0; i < samples.length; i += 1) {
+            const norm = (samples[i] - 128) / 128;
+            sumSq += norm * norm;
+          }
+          const rms = Math.sqrt(sumSq / samples.length);
+          if (rms > peakRms) peakRms = rms;
+          const pct = Math.min(100, Math.round(rms * 420));
+          setAudioCheckLevel(pct);
+          if (rms > 0.025) {
+            setAudioCheckMessage("Voice detected cleanly — completing check…");
+          }
+        }, 120);
+      }
+
+      doneTimer = setTimeout(() => {
+        finishCheck(peakRms > 0.008 || stream.getAudioTracks().length > 0);
+      }, 3200);
+    } catch (err) {
+      const errName = err instanceof Error ? err.name : "";
+      setAudioCheckState("error");
+      if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
+        setMicError(LOCALES[languageRef.current].micDeniedBody);
+        setAudioCheckMessage("Microphone permission denied in browser.");
+      } else {
+        setAudioCheckMessage(
+          "No microphone detected — you can still use Type Answer inside the room."
+        );
+      }
+    }
+  }, [audioCheckState, stopAudioTest]);
 
   const speakTip = useCallback(async (text: string) => {
     const customGemKey = customGeminiKeyRef.current.trim();
@@ -275,6 +440,7 @@ export default function HomePage() {
 
   const startVoiceLaunch = useCallback(async () => {
     if (micStateRef.current === "listening") return;
+    stopAudioTest(false);
     stopPanelSpeech();
     setMicError(null);
 
@@ -349,7 +515,7 @@ export default function HomePage() {
         setMicState("idle");
       }
     }
-  }, [finalizeLaunchCommand]);
+  }, [finalizeLaunchCommand, stopAudioTest]);
 
   const handleMicOrbPress = useCallback(() => {
     unlockAudioPlayback();
@@ -761,9 +927,34 @@ export default function HomePage() {
       <footer className="relative z-20 mt-auto px-3 pt-1 pb-4 sm:px-6">
         <div className="mx-auto max-w-4xl rounded-3xl border liquid-glass-bar px-4 py-2.5">
           <div className="flex flex-col gap-1.5">
-            <AudioWaveform micState={micState} stream={activeMicStream} />
+            {audioCheckMessage && (
+              <div
+                className={`mx-auto inline-flex items-center gap-2 rounded-full px-3 py-1 text-[11px] font-medium ${
+                  audioCheckState === "ready"
+                    ? "bg-emerald-100/90 text-emerald-900 border border-emerald-300/70"
+                    : audioCheckState === "error"
+                      ? "bg-amber-100/90 text-amber-900 border border-amber-300/70"
+                      : "bg-stone-900/90 text-amber-300"
+                }`}
+              >
+                {audioCheckState === "ready" && (
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-700" />
+                )}
+                <span>{audioCheckMessage}</span>
+                {audioCheckState === "checking" && (
+                  <span className="font-mono text-[10px] text-amber-200">
+                    {audioCheckLevel}%
+                  </span>
+                )}
+              </div>
+            )}
+
+            <AudioWaveform
+              micState={audioCheckState === "checking" ? "listening" : micState}
+              stream={activeMicStream}
+            />
             <div className="flex items-center justify-between gap-2">
-              <div className="w-24 sm:w-32 flex justify-start">
+              <div className="w-28 sm:w-44 flex items-center justify-start gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -771,7 +962,7 @@ export default function HomePage() {
                     setAutoSubmitOnPause(next);
                     saveStudioPrefs({ autoSubmitOnPause: next });
                   }}
-                  className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[10px] font-medium transition-colors ${
+                  className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium transition-colors ${
                     autoSubmitOnPause
                       ? "bg-amber-100/90 text-amber-900"
                       : "text-stone-600 hover:bg-white/70"
@@ -783,6 +974,28 @@ export default function HomePage() {
                     {autoSubmitOnPause ? "Auto-send" : "Tap-send"}
                   </span>
                 </button>
+
+                <button
+                  type="button"
+                  onClick={() => void runAudioMicCheck()}
+                  className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium transition-colors ${
+                    audioCheckState === "checking"
+                      ? "bg-amber-100/90 text-amber-900"
+                      : audioCheckState === "ready"
+                        ? "bg-emerald-100/80 text-emerald-900"
+                        : "text-stone-600 hover:bg-white/70"
+                  }`}
+                  title="Test speaker chime & live microphone input before starting"
+                >
+                  <Headphones className="h-4 w-4" />
+                  <span className="whitespace-nowrap">
+                    {audioCheckState === "checking"
+                      ? "Testing…"
+                      : audioCheckState === "ready"
+                        ? "Audio OK"
+                        : "Test Audio"}
+                  </span>
+                </button>
               </div>
 
               <MicOrb
@@ -792,7 +1005,7 @@ export default function HomePage() {
                 onPress={handleMicOrbPress}
               />
 
-              <div className="w-24 sm:w-32 flex justify-end">
+              <div className="w-28 sm:w-44 flex justify-end">
                 <button
                   type="button"
                   onClick={() => persistPrefsAndGo(undefined, language)}
