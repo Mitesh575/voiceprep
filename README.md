@@ -1,8 +1,10 @@
 # VoicePrep — Voice-First Mock Interview Coach for Bharat
 
-VoicePrep helps candidates preparing for **UPSC**, **State PSC** (e.g., TNPSC, MPPSC, UPPCS), and **Bank PO** personality tests practise answering an interview panel aloud in **English (India)**, **Hindi**, or **Tamil**.
+**Live App:** https://voiceprep-coach.vercel.app
 
-> **Zero-Key Quickstart:** VoicePrep starts and runs end-to-end **without any secret keys** using Browser Web Speech API (STT/TTS) and an adaptive Built-in Local Panel & Answer-Reconstruction Engine. Optional keys unlock **Sarvam AI `bulbul:v3`** Indian voices, **Google Gemini** dynamic follow-ups, and **Wispr Flow** 16 kHz WAV transcription.
+VoicePrep helps candidates preparing for **UPSC**, **State PSC** (e.g., TNPSC, MPPSC, UPPCS), **Bank PO**, and other competitive/public interviews practise answering an interview panel aloud in **English (India)**, **Hindi**, or **Tamil**.
+
+> **Zero-Key Quickstart:** VoicePrep starts and runs end-to-end **without any secret keys** using Browser Web Speech API (STT/TTS) and an adaptive Built-in Local Panel & Answer-Reconstruction Engine. Optional keys unlock **Sarvam AI `bulbul:v3`** Indian voices, **Google Gemini** dynamic follow-ups & audio STT fallback, and **Wispr Flow** 16 kHz WAV transcription.
 
 ---
 
@@ -34,8 +36,8 @@ Open **`http://localhost:3000`**.
 
 ## Key Capabilities & Workflow
 
-1. **Aligned Setup Studio (`/`):** Switch **EN / हिं / தமிழ்**, add optional DAF context tags (stream, degree, district), review the **4-Point Clarity Guide**, choose **2, 5, 6, or 8 questions** in Settings, and tap the microphone to say **`"Start interview"`** (or click an exam card).
-2. **Dedicated Live Interview Room (`/interview`):** Topic-routed **3-Member Board** (`Dr. A. Sharma`, `Ms. M. Nair`, `Shri R. Verma`) + live pace/filler counters stay pinned above an auto-scrolling Q&A arena and bottom Voice Dock, with **10s/20s silence nudges**, **120s ramble cutoff**, `"Repeat"`, `"Rephrase"`, and dotted-underline tap-to-fix.
+1. **Aligned Setup Studio (`/`):** Switch **EN / हिं / தமிழ்**, add optional DAF context tags (stream, degree, district), review the **4-Point Clarity Guide**, run a quick **Test Audio** speaker chime + live mic check, choose **2, 5, 6, or 8 questions** in Settings, and tap **Enter Room →** or the microphone to say **`"Start interview"`** (or click an exam preset card).
+2. **Dedicated Live Interview Room (`/interview`):** When entering without a preset exam, the Chair greets you aloud and asks which exam or role you are preparing for (`UPSC`, `State PSC`, `Bank PO`, `SSC`, or `Common`), opens with a common background question, and tailors subsequent rounds to your stated exam. Each prompt reveals in sync as the panelist starts speaking, with **Rephrase**, **Type** fallback, **Repeat**, live WPM/filler telemetry, **120s** max turn cap, and dotted-underline tap-to-fix.
 3. **Same-Page Spoken & Visual Coaching Report (`/interview`):** Automatically speaks a coaching summary aloud and displays Filler breakdown, **120–150 WPM Pace Gauge**, Structure, Clarity & Grammar scores, tailored **Priority Tip**, and **How to Talk & Sound More Confident**.
 4. **Side-by-Side Answer Reconstruction:** Compares **What You Told** (+ audio replay + specific grammar fixes) right beside **You Could Say Like This** — reconstructed strictly from the candidate's own spoken details — with **"Hear Ideal Answer"** audio and reusable **"If Someone Asks Like This…"** answering rules.
 5. **Local Progress History:** Saves session trends locally in browser `localStorage`.
@@ -45,9 +47,9 @@ Open **`http://localhost:3000`**.
 ## Tech Stack & Architecture
 
 - **Frontend:** Next.js 16 (App Router, `standalone` Docker output), React 19, TypeScript, Tailwind CSS
-- **Speech-to-Text (Pluggable):**
-  - **Default ($0 Zero-Key):** Browser Web Speech API (`en-IN`, `hi-IN`, `ta-IN`) with live interim streaming and word-confidence tagging.
-  - **Wispr Flow Adapter (`WISPR_API_KEY`, optional):** Captures mic audio, resamples in-browser to 16 kHz mono 16-bit PCM WAV (`src/lib/audio-wav.ts`), and proxies to `https://platform-api.wisprflow.ai/api/v1/dash/api` via `POST /api/stt` with Indian exam `dictionary_context`.
+- **Speech-to-Text (Pluggable + Automatic Fallback):**
+  - **Browser Web Speech API:** Live interim captions (`en-IN`, `hi-IN`, `ta-IN`) with word-confidence tagging.
+  - **Wispr Flow & Gemini Audio STT (`POST /api/stt`):** Uses Wispr Flow 16 kHz WAV (`WISPR_API_KEY`) when configured, or falls back automatically to **Gemini 2.5 Flash** audio transcription (`GEMINI_API_KEY`) if Web Speech fails or returns empty across browsers.
 - **Text-to-Speech (3-Tier Waterfall):**
   - **Sarvam AI `bulbul:v3` (`SARVAM_API_KEY`, optional):** Natural Indian panelist voices (`shubh`, `shreya`, `ratan`) across `en-IN`, `hi-IN`, and `ta-IN`.
   - **Gemini Neural TTS (`GEMINI_API_KEY`, optional):** `gemini-2.5-flash-preview-tts` fallback (`Charon`, `Kore`, `Puck`).
