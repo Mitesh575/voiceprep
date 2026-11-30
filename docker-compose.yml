@@ -1,0 +1,14 @@
+services:
+  voiceprep:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "3000:3000"
+    environment:
+      - NODE_ENV=production
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_MODEL=${GEMINI_MODEL:-gemini-2.5-flash}
+      - SARVAM_API_KEY=${SARVAM_API_KEY:-}
+      - WISPR_API_KEY=${WISPR_API_KEY:-}
+    restart: unless-stopped

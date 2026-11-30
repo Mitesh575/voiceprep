@@ -1,0 +1,16 @@
+{
+  "name": "VoicePrep — Mock Interview Coach",
+  "short_name": "VoicePrep",
+  "description": "Voice-first mock interview practice for UPSC, State PSC, and Bank PO candidates in English, Hindi, and Tamil.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
