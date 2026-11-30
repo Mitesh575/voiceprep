@@ -98,27 +98,60 @@ export function ConversationFeed({
     );
   };
 
+  const liveTranscriptCard = (isListening || liveFinalText || liveInterimText) && (
+    <div className="ml-4 sm:ml-8 rounded-2xl liquid-glass-amber p-4">
+      <div className="flex items-center justify-between gap-2 mb-1">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-800">
+          <span className="h-2 w-2 rounded-full bg-amber-600 animate-pulse" />
+          Live Transcript
+        </span>
+        <span className="text-[11px] text-amber-700 font-mono">
+          {sttMode === "wispr_flow" ? "Wispr Flow Audio" : "Web Speech"}
+        </span>
+      </div>
+      <p className="text-[15px] text-slate-800 leading-relaxed min-h-6">
+        {liveFinalText}
+        {liveInterimText && (
+          <span className="text-slate-500 italic">
+            {liveFinalText ? " " : ""}
+            {liveInterimText}
+          </span>
+        )}
+        {!liveFinalText && !liveInterimText && isListening && (
+          <span className="text-slate-500 italic">
+            {sttMode === "wispr_flow"
+              ? "Recording 16kHz audio for Wispr Flow transcription…"
+              : "Speak aloud — words appear here as you talk…"}
+          </span>
+        )}
+      </p>
+    </div>
+  );
+
   return (
     <div className="flex flex-col gap-3.5 pb-4">
       {setupPromptText && turns.length === 0 && !activeQuestion && (
-        <div className="rounded-2xl liquid-glass-dark text-slate-50 p-4">
-          <div className="flex items-center justify-between gap-2 mb-1.5">
-            <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-              Panel Setup
-            </span>
-            <button
-              type="button"
-              onClick={() => onSpeakQuestion(setupPromptText)}
-              className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-              aria-label="Replay setup prompt"
-            >
-              <Volume2 className="h-3.5 w-3.5" />
-              Listen
-            </button>
+        <div className="flex flex-col gap-2">
+          <div className="rounded-2xl liquid-glass-dark text-slate-50 p-4">
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-400">
+                Panel Setup
+              </span>
+              <button
+                type="button"
+                onClick={() => onSpeakQuestion(setupPromptText)}
+                className="inline-flex items-center gap-1 rounded-full bg-slate-800 px-2.5 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
+                aria-label="Replay setup prompt"
+              >
+                <Volume2 className="h-3.5 w-3.5" />
+                Listen
+              </button>
+            </div>
+            <p className="text-[15px] leading-relaxed font-medium">
+              {setupPromptText}
+            </p>
           </div>
-          <p className="text-[15px] leading-relaxed font-medium">
-            {setupPromptText}
-          </p>
+          {liveTranscriptCard}
         </div>
       )}
 
@@ -273,35 +306,7 @@ export function ConversationFeed({
             </p>
           </div>
 
-          {(isListening || liveFinalText || liveInterimText) && (
-            <div className="ml-4 sm:ml-8 rounded-2xl liquid-glass-amber p-4">
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-amber-800">
-                  <span className="h-2 w-2 rounded-full bg-amber-600 animate-pulse" />
-                  Live Transcript
-                </span>
-                <span className="text-[11px] text-amber-700 font-mono">
-                  {sttMode === "wispr_flow" ? "Wispr Flow Audio" : "Web Speech"}
-                </span>
-              </div>
-              <p className="text-[15px] text-slate-800 leading-relaxed min-h-6">
-                {liveFinalText}
-                {liveInterimText && (
-                  <span className="text-slate-500 italic">
-                    {liveFinalText ? " " : ""}
-                    {liveInterimText}
-                  </span>
-                )}
-                {!liveFinalText && !liveInterimText && isListening && (
-                  <span className="text-slate-500 italic">
-                    {sttMode === "wispr_flow"
-                      ? "Recording 16kHz audio for Wispr Flow transcription…"
-                      : "Speak aloud — words appear here as you talk…"}
-                  </span>
-                )}
-              </p>
-            </div>
-          )}
+          {liveTranscriptCard}
         </div>
       )}
 

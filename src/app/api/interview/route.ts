@@ -21,6 +21,7 @@ export async function POST(request: Request) {
       currentQuestion?: string;
       currentTopic?: TopicCategory;
       candidateProfile?: string;
+      customExamLabel?: string;
     };
 
     const exam: ExamType =
@@ -46,6 +47,7 @@ export async function POST(request: Request) {
       currentQuestion: body.currentQuestion,
       currentTopic: body.currentTopic,
       candidateProfile: body.candidateProfile,
+      customExamLabel: body.customExamLabel,
       apiKeyOverride,
     });
 

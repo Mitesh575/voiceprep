@@ -44,12 +44,12 @@ export const LOCALES: Record<LanguageCode, LocaleStrings> = {
     tagline: "Voice-first mock panel for public service interviews",
     tapToStartHint: 'Tap mic & say "Start interview"',
     tapToStopHint: "Tap mic when finished answering",
-    tapToSelectExamHint: 'Say "UPSC", "State PSC", or "Bank PO"',
+    tapToSelectExamHint: 'Say your exam (e.g. "UPSC", "State PSC", "Bank PO") or type below',
     listeningLabel: "Listening to your answer…",
     speakingLabel: "Panel is speaking… (tap to skip)",
     processingLabel: "Panel is reviewing your response…",
     welcomeAskExam:
-      "Welcome to VoicePrep. Which exam are you preparing for? Say UPSC, State PSC, or Bank PO.",
+      "Good morning and welcome to VoicePrep. Before we begin, which exam are you preparing for? You can say UPSC, State PSC, Bank PO, or any other exam.",
     examUnrecognized:
       "Sorry, I did not catch the exam name. Please say UPSC, State PSC, or Bank PO.",
     confirmExamStart: (examLabel, targetCount) =>
@@ -99,12 +99,12 @@ export const LOCALES: Record<LanguageCode, LocaleStrings> = {
     tagline: "सरकारी सेवा साक्षात्कार के लिए वॉइस मॉक अभ्यास",
     tapToStartHint: 'माइक दबाएँ और बोलें "Interview shuru karo"',
     tapToStopHint: "उत्तर पूरा होने पर माइक दबाएँ",
-    tapToSelectExamHint: '"UPSC", "State PSC", या "Bank PO" बोलें',
+    tapToSelectExamHint: 'अपनी परीक्षा बोलें (जैसे "UPSC", "State PSC", "Bank PO") या टाइप करें',
     listeningLabel: "आपका उत्तर सुना जा रहा है…",
     speakingLabel: "पैनल बोल रहा है… (आगे बढ़ने के लिए दबाएँ)",
     processingLabel: "पैनल आपके उत्तर की समीक्षा कर रहा है…",
     welcomeAskExam:
-      "VoicePrep में आपका स्वागत है। आप किस परीक्षा की तैयारी कर रहे हैं? बोलें UPSC, State PSC, या Bank PO।",
+      "VoicePrep में आपका स्वागत है। शुरू करने से पहले बताएँ, आप किस परीक्षा की तैयारी कर रहे हैं — जैसे UPSC, State PSC, Bank PO, या कोई अन्य परीक्षा?",
     examUnrecognized:
       "क्षमा करें, परीक्षा का नाम स्पष्ट नहीं हुआ। कृपया UPSC, State PSC, या Bank PO बोलें।",
     confirmExamStart: (examLabel, targetCount) =>
@@ -154,12 +154,12 @@ export const LOCALES: Record<LanguageCode, LocaleStrings> = {
     tagline: "அரசுத் தேர்வு நேர்முகப் பயிற்சிக்கான குரல் தளம்",
     tapToStartHint: 'மைக்கைத் தட்டி "Start interview" அல்லது "Interview aarambikkavum" எனக் கூறவும்',
     tapToStopHint: "பதில் முடிந்ததும் மைக்கைத் தட்டவும்",
-    tapToSelectExamHint: '"UPSC", "State PSC", அல்லது "Bank PO" எனக் கூறவும்',
+    tapToSelectExamHint: 'உங்கள் தேர்வைச் சொல்லுங்கள் (எ.கா. "UPSC", "TNPSC", "Bank PO")',
     listeningLabel: "உங்கள் பதில் கேட்கப்படுகிறது…",
     speakingLabel: "குழு பேசுகிறது… (தவிர்க்க தட்டவும்)",
     processingLabel: "குழு உங்கள் பதிலை ஆய்வு செய்கிறது…",
     welcomeAskExam:
-      "VoicePrep-க்கு வரவேற்கிறோம். நீங்கள் எந்தத் தேர்வுக்குத் தயாராகிறீர்கள்? UPSC, State PSC, அல்லது Bank PO எனக் கூறவும்.",
+      "VoicePrep-க்கு வரவேற்கிறோம். தொடங்குவதற்கு முன், நீங்கள் எந்தத் தேர்வுக்குத் தயாராகிறீர்கள் — UPSC, State PSC, Bank PO, அல்லது வேறு தேர்வா?",
     examUnrecognized:
       "மன்னிக்கவும், தேர்வு பெயர் தெளிவாகக் கேட்கவில்லை. தயவுசெய்து UPSC, State PSC, அல்லது Bank PO எனக் கூறவும்.",
     confirmExamStart: (examLabel, targetCount) =>

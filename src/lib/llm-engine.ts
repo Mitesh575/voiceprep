@@ -34,6 +34,7 @@ export interface NextTurnInput {
   currentQuestion?: string;
   currentTopic?: TopicCategory;
   candidateProfile?: string;
+  customExamLabel?: string;
   apiKeyOverride?: string;
 }
 
@@ -265,11 +266,12 @@ export async function getNextInterviewTurn(
     return generateLocalNextTurn(input);
   }
 
-  const examName = LOCALES.en.examNames[input.exam];
+  const examName = input.customExamLabel?.trim() || LOCALES.en.examNames[input.exam];
   const systemInstruction = [
     `You are the chairperson of a calm, respectful, realistic ${examName} mock interview panel in India.`,
     languageInstruction(input.language),
-    "Keep each question concise (1 to 2 sentences max, under 35 words) so it sounds natural when spoken aloud.",
+    `Keep all questions focused strictly on common interview readiness and ${examName}-relevant competencies ONLY — never drift into unrelated exams.`,
+    "Keep each question concise (1 to 2 sentences max, under 32 words) so it sounds natural when spoken aloud.",
     "Never invent fake official exam rules or claim affiliation with any government commission.",
     "Return valid JSON only matching the requested schema.",
   ].join(" ");
@@ -312,20 +314,20 @@ Respond with JSON: { "questionText": string, "topic": string }`;
 
   const prompt =
     input.history.length === 0
-      ? `Start the ${examName} mock interview with Question 1 on topic "background" (educational/personal background and motivation).
+      ? `Start the ${examName} mock interview with a COMMON opening Question 1 on topic "background": ask briefly about the candidate's educational/personal background and why they chose ${examName}.
 ${profileLine}
-Keep it formal and welcoming (1–2 short sentences, under 30 words). Respond with JSON: { "questionText": string, "topic": "background", "isFollowUp": false }`
-      : `Structured interview stage ${input.history.length + 1} of ${input.targetQuestions}:
+Keep it warm, formal, and concise (1–2 sentences, under 28 words). Respond with JSON: { "questionText": string, "topic": "background", "isFollowUp": false }`
+      : `Structured interview stage ${input.history.length + 1} of ${input.targetQuestions} for ${examName}:
 ${profileLine}
 ${transcriptHistory}
 
 Task:
 ${
   shouldAskFollowUp
-    ? `Briefly acknowledge the candidate's answer in 2–3 words (e.g. "Thank you."), then ask ONE sharp, realistic follow-up probing a specific detail, district, policy, or claim from their last answer. Set "isFollowUp": true and "topic": "${nextTopic}".`
-    : `Briefly transition (e.g. "Thank you. Moving to ${LOCALES.en.topicNames[nextTopic]}...") and ask ONE structured, crisp question on topic "${nextTopic}" (${LOCALES.en.topicNames[nextTopic]}). Set "isFollowUp": false and "topic": "${nextTopic}".`
+    ? `Briefly acknowledge the candidate's answer in 2–3 words (e.g. "Thank you."), then ask ONE crisp follow-up strictly tied to their last answer and ${examName}. Set "isFollowUp": true and "topic": "${nextTopic}".`
+    : `Briefly transition (e.g. "Thank you.") and ask ONE structured, crisp question tailored ONLY to ${examName} (or universal common workplace/public-service readiness) on area "${LOCALES.en.topicNames[nextTopic]}". Set "isFollowUp": false and "topic": "${nextTopic}".`
 }
-Remember: Candidate may use mixed Indian English / Hindi / Tamil terms — understand them gracefully and respond strictly in the target language. Keep total output under 35 words.
+Remember: Candidate may use mixed Indian English / Hindi / Tamil terms — understand them gracefully and respond strictly in the target language. Keep total output under 32 words.
 Respond with JSON: { "questionText": string, "topic": string, "isFollowUp": boolean }`;
 
   try {
@@ -784,9 +786,10 @@ export async function buildSessionFeedback(params: {
   exam: ExamType;
   language: LanguageCode;
   turns: InterviewTurn[];
+  customExamLabel?: string;
   apiKeyOverride?: string;
 }): Promise<FeedbackReport> {
-  const { sessionId, exam, language, turns, apiKeyOverride } = params;
+  const { sessionId, exam, language, turns, customExamLabel, apiKeyOverride } = params;
 
   const answers = turns.map((t) => t.answerText);
   const combinedAnswerText = answers.join(" ");
@@ -909,7 +912,7 @@ export async function buildSessionFeedback(params: {
     };
   }
 
-  const examName = LOCALES.en.examNames[exam];
+  const examName = customExamLabel?.trim() || LOCALES.en.examNames[exam];
   const systemInstruction = [
     `You are an encouraging yet rigorous ${examName} interview coach evaluating a candidate's mock session.`,
     languageInstruction(language),

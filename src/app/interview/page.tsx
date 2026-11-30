@@ -91,11 +91,17 @@ function InterviewRoomContent() {
   const searchParams = useSearchParams();
 
   const isAutostartEntry = searchParams.get("autostart") === "1";
+  const urlExamParam = searchParams.get("exam");
+  const hasPresetExamInUrl =
+    urlExamParam === "upsc" ||
+    urlExamParam === "state_psc" ||
+    urlExamParam === "bank_po";
 
   const [language, setLanguage] = useState<LanguageCode>("en");
   const [exam, setExam] = useState<ExamType>("upsc");
+  const [customExamLabel, setCustomExamLabel] = useState("");
   const [phase, setPhase] = useState<InterviewPhase>(() =>
-    isAutostartEntry ? "active" : "setup_exam"
+    isAutostartEntry && hasPresetExamInUrl ? "active" : "setup_exam"
   );
   const [micState, setMicState] = useState<MicState>("idle");
   const [turns, setTurns] = useState<InterviewTurn[]>([]);
@@ -104,7 +110,9 @@ function InterviewRoomContent() {
   const [pendingStatusText, setPendingStatusText] = useState<string | null>(
     () =>
       isAutostartEntry
-        ? "Connecting to the interview panel and preparing Question 1…"
+        ? hasPresetExamInUrl
+          ? "Connecting to the interview panel and preparing Question 1…"
+          : "Board Chair Dr. A. Sharma is welcoming you…"
         : null
   );
   const [setupPromptText, setSetupPromptText] = useState<string | null>(() =>
@@ -159,6 +167,7 @@ function InterviewRoomContent() {
   const micStateRef = useRef(micState);
   const languageRef = useRef(language);
   const examRef = useRef(exam);
+  const customExamLabelRef = useRef(customExamLabel);
   const turnsRef = useRef(turns);
   const activeQuestionRef = useRef(activeQuestion);
   const sttModeRef = useRef(sttMode);
@@ -175,6 +184,7 @@ function InterviewRoomContent() {
     micStateRef.current = micState;
     languageRef.current = language;
     examRef.current = exam;
+    customExamLabelRef.current = customExamLabel;
     turnsRef.current = turns;
     activeQuestionRef.current = activeQuestion;
     sttModeRef.current = sttMode;
@@ -190,6 +200,7 @@ function InterviewRoomContent() {
     micState,
     language,
     exam,
+    customExamLabel,
     turns,
     activeQuestion,
     sttMode,
@@ -412,6 +423,7 @@ function InterviewRoomContent() {
           currentQuestion: params.currentQuestion,
           currentTopic: params.currentTopic,
           candidateProfile: candidateProfileRef.current,
+          customExamLabel: customExamLabelRef.current || undefined,
         }),
       });
       if (!res.ok) {
@@ -458,6 +470,7 @@ function InterviewRoomContent() {
             exam: chosenExam,
             language: chosenLang,
             turns: finalTurns,
+            customExamLabel: customExamLabelRef.current || undefined,
           }),
         });
         if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
@@ -503,23 +516,31 @@ function InterviewRoomContent() {
   );
 
   const startInterviewForExam = useCallback(
-    async (chosenExam: ExamType, chosenLang: LanguageCode) => {
+    async (
+      chosenExam: ExamType,
+      chosenLang: LanguageCode,
+      customLabel = ""
+    ) => {
       const runId = sessionRunIdRef.current;
       if (!isAliveRef.current) return;
 
+      const trimmedCustom = customLabel.trim();
       setExam(chosenExam);
       setLanguage(chosenLang);
+      setCustomExamLabel(trimmedCustom);
       examRef.current = chosenExam;
       languageRef.current = chosenLang;
+      customExamLabelRef.current = trimmedCustom;
 
       const loc = LOCALES[chosenLang];
+      const displayExam = trimmedCustom || loc.examNames[chosenExam];
       setPhase("active");
       phaseRef.current = "active";
       setSetupPromptText(null);
       setActiveQuestion(null);
       activeQuestionRef.current = null;
       setPendingStatusText(
-        `Board Chair Dr. A. Sharma is preparing Question 1 (${loc.examNames[chosenExam]})…`
+        `Understood (${displayExam}). Board Chair Dr. A. Sharma is preparing your opening question…`
       );
       setAutoplayBlocked(false);
       setIsTypingMode(false);
@@ -547,10 +568,10 @@ function InterviewRoomContent() {
 
         const q1SpokenIntro =
           chosenLang === "hi"
-            ? `${loc.examNames[chosenExam]} मॉक पैनल में आपका स्वागत है। पहला प्रश्न: ${nextQ.text}`
+            ? `ठीक है, ${displayExam}। पहले एक सामान्य परिचय प्रश्न से शुरू करते हैं। प्रश्न 1: ${nextQ.text}`
             : chosenLang === "ta"
-              ? `${loc.examNames[chosenExam]} மாதிரி நேர்காணலுக்கு வரவேற்கிறோம். முதல் கேள்வி: ${nextQ.text}`
-              : `Welcome to your ${loc.examNames[chosenExam]} mock panel. Question 1: ${nextQ.text}`;
+              ? `சரி, ${displayExam}. முதலில் ஒரு பொதுவான அறிமுகக் கேள்வியுடன் தொடங்குவோம். கேள்வி 1: ${nextQ.text}`
+              : `Understood, ${displayExam}. Let us start with a common opening question. Question 1: ${nextQ.text}`;
 
         // Prepare voice audio BEFORE showing Q1 text so speech & text start together cleanly
         await prefetchPanelSpeech(
@@ -581,6 +602,40 @@ function InterviewRoomContent() {
       }
     },
     [fetchNextQuestion, getTtsOptions, speakAndListen]
+  );
+
+  const askExamPromptSynchronized = useCallback(
+    async (targetLang: LanguageCode, promptText: string) => {
+      const runId = sessionRunIdRef.current;
+      if (!isAliveRef.current) return;
+
+      setPhase("setup_exam");
+      phaseRef.current = "setup_exam";
+      setSetupPromptText(null);
+      setPendingStatusText("Board Chair Dr. A. Sharma is welcoming you…");
+      setMicState("processing");
+
+      await prefetchPanelSpeech(
+        promptText,
+        targetLang,
+        getTtsOptions("background")
+      );
+      if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
+
+      let revealed = false;
+      const revealPrompt = () => {
+        if (revealed) return;
+        revealed = true;
+        setPendingStatusText(null);
+        setSetupPromptText(promptText);
+      };
+
+      await speakAndListen(promptText, targetLang, "background", revealPrompt);
+      if (!revealed && isAliveRef.current && runId === sessionRunIdRef.current) {
+        revealPrompt();
+      }
+    },
+    [getTtsOptions, speakAndListen]
   );
 
   const handleReplayAnswers = useCallback(async () => {
@@ -617,7 +672,7 @@ function InterviewRoomContent() {
   }, [isReplayingAll, speakPanel, stopAudioPlayback]);
 
   const resetSession = useCallback(
-    async (startImmediately = true) => {
+    async (askExamPrompt = true) => {
       haltRoomActivity(false);
 
       for (const turn of turnsRef.current) {
@@ -631,6 +686,8 @@ function InterviewRoomContent() {
       turnsRef.current = [];
       setActiveQuestion(null);
       activeQuestionRef.current = null;
+      setCustomExamLabel("");
+      customExamLabelRef.current = "";
       setPendingStatusText(null);
       setFeedbackReport(null);
       setLiveFinalText("");
@@ -643,15 +700,18 @@ function InterviewRoomContent() {
       awaitingRephraseRef.current = false;
       setMicState("idle");
 
-      if (startImmediately) {
-        await startInterviewForExam(examRef.current, languageRef.current);
+      if (askExamPrompt) {
+        await askExamPromptSynchronized(
+          languageRef.current,
+          LOCALES[languageRef.current].welcomeAskExam
+        );
       } else {
         setPhase("setup_exam");
         phaseRef.current = "setup_exam";
-        setSetupPromptText(null);
+        setSetupPromptText(LOCALES[languageRef.current].welcomeAskExam);
       }
     },
-    [haltRoomActivity, startInterviewForExam]
+    [askExamPromptSynchronized, haltRoomActivity]
   );
 
   const processCapturedUtterance = useCallback(
@@ -678,20 +738,40 @@ function InterviewRoomContent() {
       if (currentPhase === "setup_exam") {
         if (command.type === "select_exam") {
           const nextLang = command.language ?? currentLang;
-          await startInterviewForExam(command.exam, nextLang);
+          const specificStateMatch = cleaned.match(
+            /\b(tnpsc|mppsc|uppsc|bpsc|kpsc|mpsc|ras|group\s*1|ibps|sbi\s*po)\b/i
+          );
+          const specificLabel = specificStateMatch
+            ? specificStateMatch[0].toUpperCase()
+            : "";
+          await startInterviewForExam(command.exam, nextLang, specificLabel);
           return;
         }
         if (command.type === "switch_language") {
           setLanguage(command.language);
           languageRef.current = command.language;
-          setSetupPromptText(LOCALES[command.language].welcomeAskExam);
-          await speakAndListen(
-            LOCALES[command.language].welcomeAskExam,
-            command.language
+          await askExamPromptSynchronized(
+            command.language,
+            LOCALES[command.language].welcomeAskExam
           );
           return;
         }
-        await speakAndListen(loc.examUnrecognized, currentLang);
+        const strippedGoal = cleaned
+          .replace(
+            /^(i\s*am\s*(currently\s*)?(preparing|studying|appearing)\s*(for)?|preparing\s*for|i\s*want\s*(to\s*prepare\s*for)?|my\s*exam\s*is|exam\s*is)\s+/i,
+            ""
+          )
+          .replace(/[.?!]+$/, "")
+          .trim();
+        if (strippedGoal.length >= 2) {
+          const customLabel =
+            /^(common|general|normal)$/i.test(strippedGoal)
+              ? "Common Interview Practice"
+              : strippedGoal.slice(0, 50);
+          await startInterviewForExam("upsc", currentLang, customLabel);
+          return;
+        }
+        await askExamPromptSynchronized(currentLang, loc.examUnrecognized);
         return;
       }
 
@@ -882,6 +962,7 @@ function InterviewRoomContent() {
       }
     },
     [
+      askExamPromptSynchronized,
       fetchNextQuestion,
       finishAndEvaluate,
       getTtsOptions,
@@ -1331,7 +1412,14 @@ function InterviewRoomContent() {
       bootStartedRef.current = true;
 
       if (autostart) {
-        await startInterviewForExam(resolvedExam ?? prefs.exam, resolvedLang);
+        if (resolvedExam) {
+          await startInterviewForExam(resolvedExam, resolvedLang, "");
+        } else {
+          await askExamPromptSynchronized(
+            resolvedLang,
+            LOCALES[resolvedLang].welcomeAskExam
+          );
+        }
       }
     });
 
@@ -1355,9 +1443,9 @@ function InterviewRoomContent() {
       window.removeEventListener("popstate", handleRouteLeave);
     };
   }, [
+    askExamPromptSynchronized,
     haltRoomActivity,
     searchParams,
-    speakAndListen,
     startInterviewForExam,
   ]);
 
@@ -1374,7 +1462,7 @@ function InterviewRoomContent() {
       });
     }
     feedBottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [phase, turns, activeQuestion, liveFinalText, liveInterimText, setupPromptText]);
+  }, [phase, turns, activeQuestion, pendingStatusText, liveFinalText, liveInterimText, setupPromptText]);
 
   const handleMicOrbPress = useCallback(() => {
     unlockAudioPlayback();
@@ -1384,7 +1472,11 @@ function InterviewRoomContent() {
       stopPanelSpeech();
       setMicState("idle");
       micStateRef.current = "idle";
-      if (phase === "completed" || (phase === "active" && activeQuestionRef.current)) {
+      if (
+        phase === "completed" ||
+        phase === "setup_exam" ||
+        (phase === "active" && activeQuestionRef.current)
+      ) {
         setIsTypingMode(false);
         void startListening();
       }
@@ -1628,8 +1720,8 @@ function InterviewRoomContent() {
                 </span>
                 {phase === "active" && activeQuestion && (
                   <span className="rounded-full bg-amber-100/90 px-2 py-0.5 text-[10px] font-bold text-amber-900 truncate">
-                    {locale.examNames[exam]} · Q{activeQuestion.questionNumber}/
-                    {targetQuestions}
+                    {customExamLabel || locale.examNames[exam]} · Q
+                    {activeQuestion.questionNumber}/{targetQuestions}
                   </span>
                 )}
               </div>
@@ -1941,7 +2033,9 @@ function InterviewRoomContent() {
       >
         <div className="mx-auto max-w-4xl rounded-3xl border liquid-glass-bar px-4 py-2">
           <div className="flex flex-col gap-1.5">
-            {isTypingMode && phase === "active" && activeQuestion && (
+            {isTypingMode &&
+              ((phase === "active" && activeQuestion) ||
+                phase === "setup_exam") && (
               <div className="flex items-end gap-2 pb-1">
                 <textarea
                   rows={2}
@@ -1953,7 +2047,11 @@ function InterviewRoomContent() {
                       void handleSubmitTypedAnswer();
                     }
                   }}
-                  placeholder="Type your interview response (Enter to submit)…"
+                  placeholder={
+                    phase === "setup_exam"
+                      ? 'Type your exam name (e.g. "UPSC", "State PSC", "Bank PO", "SSC")…'
+                      : "Type your interview response (Enter to submit)…"
+                  }
                   className="flex-1 resize-none rounded-2xl border border-stone-300/80 bg-white/85 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
                 />
                 <button
@@ -2016,23 +2114,39 @@ function InterviewRoomContent() {
                     <span>New</span>
                   </button>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const next = !autoSubmitOnPause;
-                      setAutoSubmitOnPause(next);
-                      saveStudioPrefs({ autoSubmitOnPause: next });
-                    }}
-                    className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1.5 text-[10px] font-medium transition-colors ${
-                      autoSubmitOnPause
-                        ? "bg-amber-100/90 text-amber-900"
-                        : "text-stone-600 hover:bg-white/70"
-                    }`}
-                    title="Toggle hands-free auto-send after 4.5s silence"
-                  >
-                    <Volume2 className="h-4 w-4" />
-                    <span>{autoSubmitOnPause ? "Auto-send" : "Tap-send"}</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !autoSubmitOnPause;
+                        setAutoSubmitOnPause(next);
+                        saveStudioPrefs({ autoSubmitOnPause: next });
+                      }}
+                      className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[10px] font-medium transition-colors ${
+                        autoSubmitOnPause
+                          ? "bg-amber-100/90 text-amber-900"
+                          : "text-stone-600 hover:bg-white/70"
+                      }`}
+                      title="Toggle hands-free auto-send after 4.5s silence"
+                    >
+                      <Volume2 className="h-4 w-4" />
+                      <span>{autoSubmitOnPause ? "Auto-send" : "Tap-send"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={micState === "processing"}
+                      onClick={() => void handleToggleTypingMode()}
+                      className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                        isTypingMode
+                          ? "bg-amber-100/90 text-amber-900"
+                          : "text-stone-700 hover:bg-white/70"
+                      }`}
+                      aria-label="Type exam name instead of speaking"
+                    >
+                      <Keyboard className="h-4 w-4" />
+                      <span>Type</span>
+                    </button>
+                  </>
                 )}
               </div>
 

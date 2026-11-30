@@ -9,6 +9,7 @@ export async function POST(request: Request) {
       exam?: ExamType;
       language?: LanguageCode;
       turns?: InterviewTurn[];
+      customExamLabel?: string;
     };
 
     const exam: ExamType =
@@ -35,6 +36,7 @@ export async function POST(request: Request) {
       exam,
       language,
       turns,
+      customExamLabel: body.customExamLabel,
       apiKeyOverride,
     });
 

@@ -267,10 +267,10 @@ export default function HomePage() {
       return;
     }
     if (cmd.type === "start_interview") {
-      persistPrefsAndGo(cmd.exam ?? "upsc", cmd.language ?? languageRef.current);
+      persistPrefsAndGo(cmd.exam, cmd.language ?? languageRef.current);
       return;
     }
-    persistPrefsAndGo("upsc", languageRef.current);
+    persistPrefsAndGo(undefined, languageRef.current);
   }, [persistPrefsAndGo, speakTip]);
 
   const startVoiceLaunch = useCallback(async () => {
@@ -795,7 +795,7 @@ export default function HomePage() {
               <div className="w-24 sm:w-32 flex justify-end">
                 <button
                   type="button"
-                  onClick={() => persistPrefsAndGo("upsc", language)}
+                  onClick={() => persistPrefsAndGo(undefined, language)}
                   className="whitespace-nowrap inline-flex items-center gap-1 rounded-full bg-stone-900/5 hover:bg-stone-900/10 px-3 py-1.5 text-[11px] font-semibold text-stone-700"
                 >
                   <span>Enter Room</span>
