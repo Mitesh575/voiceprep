@@ -213,6 +213,15 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+export function blobToBase64WithMime(
+  blob: Blob
+): Promise<{ base64: string; mimeType: string }> {
+  return blob.arrayBuffer().then((buffer) => ({
+    base64: arrayBufferToBase64(buffer),
+    mimeType: blob.type ? blob.type.split(";")[0] : "audio/webm",
+  }));
+}
+
 /**
  * Converts a browser-recorded audio Blob into base64-encoded 16kHz mono
  * 16-bit PCM WAV required by the Wispr Flow REST API.

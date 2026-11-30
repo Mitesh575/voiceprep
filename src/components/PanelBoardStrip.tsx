@@ -80,7 +80,11 @@ export function PanelBoardStrip({
   };
 
   return (
-    <div className="rounded-2xl liquid-glass p-3.5 flex flex-col gap-3">
+    <div
+      className={`rounded-2xl liquid-glass flex flex-col ${
+        compact ? "p-2.5 gap-2" : "p-3.5 gap-3"
+      }`}
+    >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
           3-Member Mock Interview Board
@@ -102,7 +106,9 @@ export function PanelBoardStrip({
           return (
             <div
               key={member.id}
-              className={`relative rounded-xl p-2.5 transition-all border ${
+              className={`relative rounded-xl transition-all border ${
+                compact ? "p-2" : "p-2.5"
+              } ${
                 isSpeakingNow
                   ? "bg-slate-900 text-white border-amber-400 shadow-md"
                   : isCurrent && activeTopic
@@ -110,9 +116,15 @@ export function PanelBoardStrip({
                     : "liquid-glass-subtle text-slate-800"
               }`}
             >
-              <div className="flex items-center justify-between gap-1 mb-1.5">
+              <div
+                className={`flex items-center justify-between gap-1 ${
+                  compact ? "mb-1" : "mb-1.5"
+                }`}
+              >
                 <div
-                  className={`flex h-7 w-7 items-center justify-center rounded-lg ${
+                  className={`flex items-center justify-center rounded-lg ${
+                    compact ? "h-6 w-6" : "h-7 w-7"
+                  } ${
                     isCurrent && (activeTopic || isSpeakingNow)
                       ? "bg-amber-500/20 text-amber-300"
                       : "bg-slate-900/10 text-slate-700"

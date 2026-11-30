@@ -30,6 +30,7 @@ import {
   isWebSpeechSttSupported,
   speakAsPanel,
   stopPanelSpeech,
+  unlockAudioPlayback,
   WebSpeechSttController,
   type SttErrorCode,
   type SttResultPayload,
@@ -179,6 +180,7 @@ export default function HomePage() {
 
   const persistPrefsAndGo = useCallback(
     (chosenExam?: ExamType, chosenLang?: LanguageCode) => {
+      unlockAudioPlayback();
       stopPanelSpeech();
       sttControllerRef.current?.abort();
       audioRecorderRef.current?.abort();
@@ -350,6 +352,7 @@ export default function HomePage() {
   }, [finalizeLaunchCommand]);
 
   const handleMicOrbPress = useCallback(() => {
+    unlockAudioPlayback();
     if (micState === "panel_speaking") {
       stopPanelSpeech();
       setMicState("idle");

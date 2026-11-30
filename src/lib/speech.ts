@@ -124,12 +124,52 @@ function pickPanelVoice(
   return best;
 }
 
+export interface SpeakResult {
+  played: boolean;
+  stopped: boolean;
+  autoplayBlocked: boolean;
+}
+
+const SILENT_WAV_DATA_URI =
+  "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
+
 let activeSpeakCancel: (() => void) | null = null;
 let activeTtsAudio: HTMLAudioElement | null = null;
 let activeTtsAbort: AbortController | null = null;
+let sharedAudioPlayer: HTMLAudioElement | null = null;
 let speechEpoch = 0;
 const neuralAudioCache = new Map<string, string>();
 const inFlightTtsRequests = new Map<string, Promise<string | null>>();
+
+/**
+ * Call inside a user click/tap (e.g. clicking "Start mock room" or mic button)
+ * so Chrome/Safari/Edge preserve audio autoplay permission across SPA navigation.
+ */
+export function unlockAudioPlayback(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (!sharedAudioPlayer) {
+      sharedAudioPlayer = new Audio();
+    }
+    if (!sharedAudioPlayer.src || sharedAudioPlayer.paused) {
+      sharedAudioPlayer.src = SILENT_WAV_DATA_URI;
+      sharedAudioPlayer.volume = 0;
+      void sharedAudioPlayer
+        .play()
+        .then(() => {
+          if (sharedAudioPlayer && sharedAudioPlayer.src === SILENT_WAV_DATA_URI) {
+            sharedAudioPlayer.pause();
+            sharedAudioPlayer.volume = 1;
+          }
+        })
+        .catch(() => {
+          if (sharedAudioPlayer) sharedAudioPlayer.volume = 1;
+        });
+    }
+  } catch {
+    // Ignore unlock failures
+  }
+}
 
 export function stopPanelSpeech(): void {
   speechEpoch += 1;
@@ -140,7 +180,6 @@ export function stopPanelSpeech(): void {
   if (activeTtsAudio) {
     activeTtsAudio.pause();
     activeTtsAudio.currentTime = 0;
-    activeTtsAudio.removeAttribute("src");
     activeTtsAudio = null;
   }
   if (activeSpeakCancel) {
@@ -152,40 +191,89 @@ export function stopPanelSpeech(): void {
   }
 }
 
-async function playAudioUrl(url: string, epoch: number): Promise<boolean> {
-  if (epoch !== speechEpoch) return true;
+async function playAudioUrl(
+  url: string,
+  epoch: number
+): Promise<{ ok: boolean; stopped: boolean; autoplayBlocked: boolean }> {
+  if (epoch !== speechEpoch) {
+    return { ok: true, stopped: true, autoplayBlocked: false };
+  }
 
-  return new Promise<boolean>((resolve) => {
+  return new Promise((resolve) => {
     let settled = false;
-    const finish = (ok: boolean) => {
+    let safetyTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const audio = sharedAudioPlayer ?? new Audio();
+    sharedAudioPlayer = audio;
+    audio.volume = 1;
+    audio.src = url;
+    activeTtsAudio = audio;
+
+    const finish = (
+      ok: boolean,
+      stopped: boolean,
+      autoplayBlocked: boolean
+    ) => {
       if (settled) return;
       settled = true;
-      activeTtsAudio = null;
+      if (safetyTimer) clearTimeout(safetyTimer);
+      audio.onended = null;
+      audio.onerror = null;
+      audio.onloadedmetadata = null;
+      if (activeTtsAudio === audio) {
+        activeTtsAudio = null;
+      }
       activeSpeakCancel = null;
-      resolve(ok);
+      resolve({ ok, stopped, autoplayBlocked });
     };
 
-    const audio = new Audio(url);
-    activeTtsAudio = audio;
     activeSpeakCancel = () => {
       audio.pause();
-      audio.currentTime = 0;
-      audio.removeAttribute("src");
-      finish(true);
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // Ignore seek reset error before metadata
+      }
+      finish(true, true, false);
     };
 
-    audio.onended = () => finish(true);
-    audio.onerror = () => finish(false);
+    const scheduleMaxTimeout = (ms: number) => {
+      if (safetyTimer) clearTimeout(safetyTimer);
+      safetyTimer = setTimeout(() => {
+        audio.pause();
+        finish(true, false, false);
+      }, ms);
+    };
+
+    scheduleMaxTimeout(35000);
+    audio.onloadedmetadata = () => {
+      if (Number.isFinite(audio.duration) && audio.duration > 0) {
+        scheduleMaxTimeout(Math.ceil((audio.duration + 3) * 1000));
+      }
+    };
+
+    audio.onended = () => finish(true, false, false);
+    audio.onerror = () => finish(false, epoch !== speechEpoch, false);
     audio
       .play()
       .then(() => {
         if (epoch !== speechEpoch) {
           audio.pause();
-          audio.currentTime = 0;
-          finish(true);
+          try {
+            audio.currentTime = 0;
+          } catch {
+            // Ignore seek reset
+          }
+          finish(true, true, false);
         }
       })
-      .catch(() => finish(epoch !== speechEpoch));
+      .catch((err: unknown) => {
+        const isAutoplayBlocked =
+          err instanceof DOMException
+            ? err.name === "NotAllowedError"
+            : err instanceof Error && err.name === "NotAllowedError";
+        finish(false, epoch !== speechEpoch, isAutoplayBlocked);
+      });
   });
 }
 
@@ -287,11 +375,20 @@ async function tryNeuralServerTts(
   } | undefined,
   epoch: number,
   abortSignal: AbortSignal
-): Promise<boolean> {
+): Promise<{ handled: boolean; stopped: boolean; autoplayBlocked: boolean }> {
   const url = await fetchNeuralAudioUrl(text, language, options, abortSignal);
-  if (epoch !== speechEpoch) return true;
-  if (!url) return false;
-  return playAudioUrl(url, epoch);
+  if (epoch !== speechEpoch) {
+    return { handled: true, stopped: true, autoplayBlocked: false };
+  }
+  if (!url) {
+    return { handled: false, stopped: false, autoplayBlocked: false };
+  }
+  const res = await playAudioUrl(url, epoch);
+  return {
+    handled: res.ok || res.autoplayBlocked,
+    stopped: res.stopped,
+    autoplayBlocked: res.autoplayBlocked,
+  };
 }
 
 export async function speakAsPanel(
@@ -304,9 +401,9 @@ export async function speakAsPanel(
     voiceName?: string;
     sarvamSpeaker?: string;
   }
-): Promise<void> {
+): Promise<SpeakResult> {
   if (!text.trim()) {
-    return;
+    return { played: true, stopped: false, autoplayBlocked: false };
   }
 
   stopPanelSpeech();
@@ -315,7 +412,7 @@ export async function speakAsPanel(
   activeTtsAbort = controller;
 
   if (options?.tryNeuralTts) {
-    const handled = await tryNeuralServerTts(
+    const neuralRes = await tryNeuralServerTts(
       text,
       language,
       options,
@@ -325,13 +422,25 @@ export async function speakAsPanel(
     if (activeTtsAbort === controller) {
       activeTtsAbort = null;
     }
-    if (handled || myEpoch !== speechEpoch) return;
+    if (neuralRes.stopped || myEpoch !== speechEpoch) {
+      return { played: false, stopped: true, autoplayBlocked: false };
+    }
+    if (neuralRes.autoplayBlocked) {
+      return { played: false, stopped: false, autoplayBlocked: true };
+    }
+    if (neuralRes.handled) {
+      return { played: true, stopped: false, autoplayBlocked: false };
+    }
   } else if (activeTtsAbort === controller) {
     activeTtsAbort = null;
   }
 
   if (myEpoch !== speechEpoch || !isSpeechSynthesisSupported()) {
-    return;
+    return {
+      played: false,
+      stopped: myEpoch !== speechEpoch,
+      autoplayBlocked: false,
+    };
   }
 
   const bcp47 = LOCALES[language].bcp47;
@@ -347,22 +456,33 @@ export async function speakAsPanel(
         resolve();
       };
     });
-    if (myEpoch !== speechEpoch) return;
+    if (myEpoch !== speechEpoch) {
+      return { played: false, stopped: true, autoplayBlocked: false };
+    }
     voices = synth.getVoices();
   }
 
-  if (myEpoch !== speechEpoch) return;
+  if (myEpoch !== speechEpoch) {
+    return { played: false, stopped: true, autoplayBlocked: false };
+  }
 
-  return new Promise<void>((resolve) => {
+  return new Promise<SpeakResult>((resolve) => {
     let settled = false;
-    const finish = () => {
+    let livenessTimer: ReturnType<typeof setInterval> | null = null;
+    let maxTimeout: ReturnType<typeof setTimeout> | null = null;
+    let sawSpeaking = false;
+
+    const finish = (result: SpeakResult) => {
       if (settled) return;
       settled = true;
+      if (livenessTimer) clearInterval(livenessTimer);
+      if (maxTimeout) clearTimeout(maxTimeout);
       activeSpeakCancel = null;
-      resolve();
+      resolve(result);
     };
 
-    activeSpeakCancel = finish;
+    activeSpeakCancel = () =>
+      finish({ played: false, stopped: true, autoplayBlocked: false });
 
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = bcp47;
@@ -375,24 +495,46 @@ export async function speakAsPanel(
       utterance.voice = chosenVoice;
     }
 
+    const startedAt = Date.now();
     // Safety fallback timeout in case mobile Chrome hangs onend
     const wordEstimate = Math.max(4, text.split(/\s+/).length);
-    const maxTimeout = setTimeout(finish, Math.max(8000, wordEstimate * 650));
+    maxTimeout = setTimeout(
+      () => finish({ played: sawSpeaking, stopped: false, autoplayBlocked: false }),
+      Math.max(8000, wordEstimate * 650)
+    );
 
-    utterance.onend = () => {
-      clearTimeout(maxTimeout);
-      finish();
+    // If browser silently blocks or drops SpeechSynthesis without firing onend/onerror,
+    // recover within ~1.4s instead of freezing the UI for 15+ seconds.
+    livenessTimer = setInterval(() => {
+      if (synth.speaking || synth.pending) {
+        sawSpeaking = true;
+        return;
+      }
+      if (Date.now() - startedAt > 1400) {
+        finish({
+          played: sawSpeaking,
+          stopped: false,
+          autoplayBlocked: !sawSpeaking,
+        });
+      }
+    }, 400);
+
+    utterance.onstart = () => {
+      sawSpeaking = true;
     };
-    utterance.onerror = () => {
-      clearTimeout(maxTimeout);
-      finish();
-    };
+    utterance.onend = () =>
+      finish({ played: true, stopped: false, autoplayBlocked: false });
+    utterance.onerror = (ev) =>
+      finish({
+        played: false,
+        stopped: ev.error === "interrupted" || ev.error === "canceled",
+        autoplayBlocked: ev.error === "not-allowed",
+      });
 
     try {
       synth.speak(utterance);
     } catch {
-      clearTimeout(maxTimeout);
-      finish();
+      finish({ played: false, stopped: false, autoplayBlocked: true });
     }
   });
 }
@@ -403,6 +545,7 @@ export class WebSpeechSttController {
   private keepAliveTimer: ReturnType<typeof setTimeout> | null = null;
   private finalSegments: { text: string; confidence: number }[] = [];
   private latestInterim = "";
+  private consecutiveErrors = 0;
 
   start(options: {
     language: LanguageCode;
@@ -424,6 +567,7 @@ export class WebSpeechSttController {
     this.isStoppingManually = false;
     this.finalSegments = [];
     this.latestInterim = "";
+    this.consecutiveErrors = 0;
 
     const buildPayload = (): SttResultPayload => {
       const words: UncertainWord[] = [];
@@ -470,6 +614,7 @@ export class WebSpeechSttController {
       rec.maxAlternatives = 1;
 
       rec.onresult = (event: SpeechRecognitionEventLike) => {
+        this.consecutiveErrors = 0;
         let interim = "";
         for (let i = event.resultIndex; i < event.results.length; i += 1) {
           const result = event.results[i];
@@ -495,6 +640,10 @@ export class WebSpeechSttController {
         }
         if (err === "aborted") {
           if (!this.isStoppingManually) {
+            this.consecutiveErrors += 1;
+            if (this.consecutiveErrors >= 2) {
+              this.isStoppingManually = true;
+            }
             options.onError("aborted", "Listening was interrupted.");
           }
           return;
@@ -510,8 +659,13 @@ export class WebSpeechSttController {
           return;
         }
         if (err === "network") {
+          this.isStoppingManually = true;
           options.onError("network", "Speech recognition network error.");
           return;
+        }
+        this.consecutiveErrors += 1;
+        if (this.consecutiveErrors >= 2) {
+          this.isStoppingManually = true;
         }
         options.onError("unknown", event.message || `Speech error: ${err}`);
       };

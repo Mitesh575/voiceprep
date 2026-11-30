@@ -16,11 +16,14 @@ import {
   BarChart3,
   Flag,
   HelpCircle,
+  Keyboard,
   MicOff,
   RotateCcw,
+  Send,
   Settings2,
   Volume2,
   WifiOff,
+  X,
 } from "lucide-react";
 import { AudioWaveform } from "@/components/AudioWaveform";
 import { BackdropLayer } from "@/components/BackdropLayer";
@@ -41,6 +44,7 @@ import {
 } from "@/lib/analysis";
 import {
   AnswerAudioRecorder,
+  blobToBase64WithMime,
   blobToWisprBase64Wav,
   type RecordedClip,
 } from "@/lib/audio-wav";
@@ -50,7 +54,9 @@ import {
   prefetchPanelSpeech,
   speakAsPanel,
   stopPanelSpeech,
+  unlockAudioPlayback,
   WebSpeechSttController,
+  type SpeakResult,
   type SttErrorCode,
   type SttResultPayload,
 } from "@/lib/speech";
@@ -134,6 +140,9 @@ function InterviewRoomContent() {
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isOffline, setIsOffline] = useState(false);
   const [webSpeechAvailable, setWebSpeechAvailable] = useState(true);
+  const [autoplayBlocked, setAutoplayBlocked] = useState(false);
+  const [isTypingMode, setIsTypingMode] = useState(false);
+  const [typedDraft, setTypedDraft] = useState("");
 
   // Refs for timers & async speech callbacks
   const phaseRef = useRef(phase);
@@ -208,6 +217,8 @@ function InterviewRoomContent() {
     null
   );
   const isFinalizingListenRef = useRef(false);
+  const webSpeechFailedRef = useRef(false);
+  const rmsMonitorCleanupRef = useRef<(() => void) | null>(null);
   const conversationScrollRef = useRef<HTMLDivElement | null>(null);
   const feedBottomRef = useRef<HTMLDivElement | null>(null);
 
@@ -255,11 +266,16 @@ function InterviewRoomContent() {
       }
       sessionRunIdRef.current += 1;
       clearTimers();
+      rmsMonitorCleanupRef.current?.();
+      rmsMonitorCleanupRef.current = null;
       stopPanelSpeech();
       stopAudioPlayback();
       sttControllerRef.current?.abort();
       audioRecorderRef.current?.abort();
       audioRecorderRef.current?.releaseStream();
+      if (!markExited) {
+        setMicState("idle");
+      }
     },
     [clearTimers, stopAudioPlayback]
   );
@@ -287,21 +303,31 @@ function InterviewRoomContent() {
       text: string,
       langOverride?: LanguageCode,
       topic?: TopicCategory
-    ): Promise<boolean> => {
+    ): Promise<SpeakResult> => {
       const runId = sessionRunIdRef.current;
-      if (!isAliveRef.current) return false;
+      if (!isAliveRef.current) {
+        return { played: false, stopped: true, autoplayBlocked: false };
+      }
 
       const targetLang = langOverride ?? languageRef.current;
       setMicState("panel_speaking");
-      await speakAsPanel(text, targetLang, getTtsOptions(topic));
+      const res = await speakAsPanel(text, targetLang, getTtsOptions(topic));
 
-      if (!isAliveRef.current || runId !== sessionRunIdRef.current) {
-        return false;
+      if (!isAliveRef.current) {
+        return { played: false, stopped: true, autoplayBlocked: res.autoplayBlocked };
+      }
+      if (res.autoplayBlocked) {
+        setAutoplayBlocked(true);
+      } else if (res.played) {
+        setAutoplayBlocked(false);
       }
       if (micStateRef.current === "panel_speaking") {
         setMicState("idle");
       }
-      return true;
+      if (runId !== sessionRunIdRef.current) {
+        return { played: false, stopped: true, autoplayBlocked: res.autoplayBlocked };
+      }
+      return res;
     },
     [getTtsOptions]
   );
@@ -316,10 +342,17 @@ function InterviewRoomContent() {
     ) => {
       const runId = sessionRunIdRef.current;
       const spoke = await speakPanel(text, langOverride, topic);
-      if (!spoke || !isAliveRef.current || runId !== sessionRunIdRef.current) {
+      if (!isAliveRef.current || runId !== sessionRunIdRef.current) {
         return;
       }
-      await new Promise<void>((resolve) => setTimeout(resolve, 280));
+      if (spoke.autoplayBlocked) {
+        // Leave mic cleanly idle so user can tap Listen/Repeat or Tap Mic to answer
+        return;
+      }
+      if (spoke.stopped) {
+        return;
+      }
+      await new Promise<void>((resolve) => setTimeout(resolve, 260));
       if (!isAliveRef.current || runId !== sessionRunIdRef.current) {
         return;
       }
@@ -459,37 +492,19 @@ function InterviewRoomContent() {
       setPhase("active");
       phaseRef.current = "active";
       setSetupPromptText(null);
+      setAutoplayBlocked(false);
+      setIsTypingMode(false);
+      setTypedDraft("");
+      setStatusNotice(null);
       setMicState("processing");
 
-      const q1Promise = fetchNextQuestion({
-        exam: chosenExam,
-        language: chosenLang,
-        history: [],
-        action: "first",
-      }).then(async (q1) => {
-        if (isAliveRef.current && runId === sessionRunIdRef.current) {
-          await prefetchPanelSpeech(
-            q1.questionText,
-            chosenLang,
-            getTtsOptions(q1.topic)
-          );
-        }
-        return q1;
-      });
-
-      const introOk = await speakPanel(
-        loc.confirmExamStart(
-          loc.examNames[chosenExam],
-          targetQuestionsRef.current
-        ),
-        chosenLang
-      );
-      if (!introOk || !isAliveRef.current || runId !== sessionRunIdRef.current) {
-        return;
-      }
-
       try {
-        const q1 = await q1Promise;
+        const q1 = await fetchNextQuestion({
+          exam: chosenExam,
+          language: chosenLang,
+          history: [],
+          action: "first",
+        });
         if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
 
         const nextQ: ActiveQuestionState = {
@@ -503,14 +518,21 @@ function InterviewRoomContent() {
         silenceStageRef.current = 0;
         awaitingRephraseRef.current = false;
 
-        await speakAndListen(nextQ.text, chosenLang, nextQ.topic);
+        const q1SpokenIntro =
+          chosenLang === "hi"
+            ? `${loc.examNames[chosenExam]} मॉक पैनल में आपका स्वागत है। पहला प्रश्न: ${nextQ.text}`
+            : chosenLang === "ta"
+              ? `${loc.examNames[chosenExam]} மாதிரி நேர்காணலுக்கு வரவேற்கிறோம். முதல் கேள்வி: ${nextQ.text}`
+              : `Welcome to your ${loc.examNames[chosenExam]} mock panel. Question 1: ${nextQ.text}`;
+
+        await speakAndListen(q1SpokenIntro, chosenLang, nextQ.topic);
       } catch {
         if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
         setStatusNotice("Could not load first question. Please tap Retry.");
         setMicState("idle");
       }
     },
-    [fetchNextQuestion, getTtsOptions, speakAndListen, speakPanel]
+    [fetchNextQuestion, speakAndListen]
   );
 
   const handleReplayAnswers = useCallback(async () => {
@@ -766,16 +788,16 @@ function InterviewRoomContent() {
             isFollowUp: nextData.isFollowUp,
           };
 
+          setActiveQuestion(nextQ);
+          activeQuestionRef.current = nextQ;
+          silenceStageRef.current = 0;
+
           await prefetchPanelSpeech(
             nextQ.text,
             currentLang,
             getTtsOptions(nextQ.topic)
           );
           if (!isAliveRef.current || runId !== sessionRunIdRef.current) return;
-
-          setActiveQuestion(nextQ);
-          activeQuestionRef.current = nextQ;
-          silenceStageRef.current = 0;
 
           await speakAndListen(nextQ.text, currentLang, nextQ.topic);
         } catch {
@@ -799,11 +821,58 @@ function InterviewRoomContent() {
     ]
   );
 
+  const attachRmsMonitor = useCallback((stream: MediaStream | null) => {
+    rmsMonitorCleanupRef.current?.();
+    rmsMonitorCleanupRef.current = null;
+    if (!stream || typeof window === "undefined") return;
+
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!AudioCtx) return;
+
+    try {
+      const ctx = new AudioCtx();
+      if (ctx.state === "suspended") {
+        void ctx.resume().catch(() => undefined);
+      }
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const samples = new Uint8Array(analyser.fftSize);
+      const interval = setInterval(() => {
+        analyser.getByteTimeDomainData(samples);
+        let sumSq = 0;
+        for (let i = 0; i < samples.length; i += 1) {
+          const norm = (samples[i] - 128) / 128;
+          sumSq += norm * norm;
+        }
+        const rms = Math.sqrt(sumSq / samples.length);
+        if (rms > 0.018) {
+          hasSpeechDetectedRef.current = true;
+          lastSpeechAtRef.current = Date.now();
+        }
+      }, 150);
+
+      rmsMonitorCleanupRef.current = () => {
+        clearInterval(interval);
+        void ctx.close().catch(() => undefined);
+      };
+    } catch {
+      // Ignore AudioContext RMS monitor failures
+    }
+  }, []);
+
   const finalizeListening = useCallback(
     async (interruptedForRamble = false) => {
       if (isFinalizingListenRef.current) return;
       isFinalizingListenRef.current = true;
       clearTimers();
+      rmsMonitorCleanupRef.current?.();
+      rmsMonitorCleanupRef.current = null;
 
       const elapsed = Math.max(
         1,
@@ -816,50 +885,86 @@ function InterviewRoomContent() {
       const clip = await (audioRecorderRef.current?.stop(keepWarm) ??
         Promise.resolve(null));
 
-      const fallbackText =
+      const fallbackText = (
         latestPayloadRef.current.finalText ||
         latestPayloadRef.current.interimText ||
         snapshot?.finalText ||
-        "";
+        ""
+      ).trim();
       const uncertainWords = latestPayloadRef.current.uncertainWords;
       const avgConfidence = latestPayloadRef.current.avgConfidence;
 
       let finalTranscript = fallbackText;
       let usedStt: SttProviderMode = "web_speech";
 
-      if (sttModeRef.current === "wispr_flow" && clip) {
+      const hasWispr = Boolean(
+        customWisprKeyRef.current.trim() || capabilitiesRef.current.wisprConfigured
+      );
+      const hasGemini = Boolean(
+        customGeminiKeyRef.current.trim() || capabilitiesRef.current.geminiConfigured
+      );
+      const hasServerStt = hasWispr || hasGemini;
+      const wordCountSoFar = countWords(fallbackText);
+      const shouldUseServerStt = Boolean(
+        clip &&
+          clip.blob.size > 1200 &&
+          hasServerStt &&
+          (sttModeRef.current === "wispr_flow" ||
+            webSpeechFailedRef.current ||
+            wordCountSoFar === 0 ||
+            (avgConfidence < 0.7 && wordCountSoFar <= 6))
+      );
+
+      if (shouldUseServerStt && clip) {
         setMicState("processing");
         try {
-          const wavBase64 = await blobToWisprBase64Wav(clip.blob);
+          const useWisprWav = sttModeRef.current === "wispr_flow" && hasWispr;
+          const payload = useWisprWav
+            ? {
+                audioBase64: await blobToWisprBase64Wav(clip.blob),
+                mimeType: "audio/wav",
+              }
+            : await (async () => {
+                const raw = await blobToBase64WithMime(clip.blob);
+                return { audioBase64: raw.base64, mimeType: raw.mimeType };
+              })();
+
           const res = await fetch("/api/stt", {
             method: "POST",
             headers: apiHeaders(),
             body: JSON.stringify({
-              audioBase64: wavBase64,
+              audioBase64: payload.audioBase64,
+              mimeType: payload.mimeType,
               language: languageRef.current,
               exam: examRef.current,
               currentQuestion: activeQuestionRef.current?.text ?? "",
             }),
           });
           if (res.ok) {
-            const data = (await res.json()) as { text?: string };
-            if (data.text) {
-              finalTranscript = data.text;
-              usedStt = "wispr_flow";
+            const data = (await res.json()) as {
+              text?: string;
+              provider?: string;
+            };
+            if (data.text?.trim()) {
+              finalTranscript = data.text.trim();
+              usedStt =
+                data.provider === "wispr_flow" ? "wispr_flow" : "web_speech";
             }
-          } else {
+          } else if (sttModeRef.current === "wispr_flow") {
             const errBody = (await res.json().catch(() => null)) as {
               message?: string;
             } | null;
             setStatusNotice(
               errBody?.message ||
-                "Wispr Flow STT request failed; falling back to browser speech."
+                "Server STT request failed; using browser transcript if available."
             );
           }
         } catch {
-          setStatusNotice(
-            "Wispr Flow audio upload failed; using browser fallback if available."
-          );
+          if (sttModeRef.current === "wispr_flow") {
+            setStatusNotice(
+              "Audio upload failed; using browser fallback if available."
+            );
+          }
         }
       }
 
@@ -888,18 +993,31 @@ function InterviewRoomContent() {
     stopPanelSpeech();
     stopAudioPlayback();
     clearTimers();
+    rmsMonitorCleanupRef.current?.();
+    rmsMonitorCleanupRef.current = null;
     setMicError(null);
+    setAutoplayBlocked(false);
 
     const currentStt = sttModeRef.current;
     const isCommandPhase =
       phaseRef.current === "setup_exam" || phaseRef.current === "completed";
+    const canUseWebSpeech =
+      currentStt === "web_speech" && isWebSpeechSttSupported();
+    const hasServerStt = Boolean(
+      customWisprKeyRef.current.trim() ||
+        customGeminiKeyRef.current.trim() ||
+        capabilitiesRef.current.wisprConfigured ||
+        capabilitiesRef.current.geminiConfigured
+    );
 
-    if (currentStt === "web_speech" && !isWebSpeechSttSupported()) {
+    if (!canUseWebSpeech && currentStt === "web_speech" && !hasServerStt) {
       setStatusNotice(LOCALES[languageRef.current].unsupportedBrowserNotice);
+      setMicState("idle");
       return;
     }
 
     isFinalizingListenRef.current = false;
+    webSpeechFailedRef.current = !canUseWebSpeech;
     listeningStartedAtRef.current = Date.now();
     lastSpeechAtRef.current = Date.now();
     hasSpeechDetectedRef.current = false;
@@ -914,14 +1032,18 @@ function InterviewRoomContent() {
     setElapsedSeconds(0);
     setMicState("listening");
 
+    let recordedStream: MediaStream | null = null;
     try {
       await audioRecorderRef.current?.start(phaseRef.current === "active");
       if (!isAliveRef.current || runId !== sessionRunIdRef.current) {
         audioRecorderRef.current?.abort();
         audioRecorderRef.current?.releaseStream();
+        setMicState("idle");
         return;
       }
-      setActiveMicStream(audioRecorderRef.current?.getStream() ?? null);
+      recordedStream = audioRecorderRef.current?.getStream() ?? null;
+      setActiveMicStream(recordedStream);
+      attachRmsMonitor(recordedStream);
     } catch (err) {
       const errName = err instanceof Error ? err.name : "";
       if (errName === "NotAllowedError" || errName === "PermissionDeniedError") {
@@ -929,14 +1051,21 @@ function InterviewRoomContent() {
         setMicState("idle");
         return;
       }
-      if (currentStt === "wispr_flow") {
+      if (errName === "NotFoundError" || errName === "DevicesNotFoundError") {
+        setMicError(
+          "No microphone was found on this device. You can use the Type button below to answer in text."
+        );
+        setMicState("idle");
+        return;
+      }
+      if (currentStt === "wispr_flow" || !canUseWebSpeech) {
         setMicError(LOCALES[languageRef.current].micDeniedBody);
         setMicState("idle");
         return;
       }
     }
 
-    if (currentStt === "web_speech") {
+    if (canUseWebSpeech) {
       const keepAlive = phaseRef.current === "active" && !autoSubmitRef.current;
       const started = sttControllerRef.current?.start({
         language: languageRef.current,
@@ -970,6 +1099,7 @@ function InterviewRoomContent() {
         onError: (code: SttErrorCode, msg: string) => {
           if (code === "mic_denied") {
             clearTimers();
+            rmsMonitorCleanupRef.current?.();
             audioRecorderRef.current?.abort();
             setMicError(LOCALES[languageRef.current].micDeniedBody);
             setMicState("idle");
@@ -977,19 +1107,28 @@ function InterviewRoomContent() {
           }
           if (code === "no_mic") {
             clearTimers();
+            rmsMonitorCleanupRef.current?.();
             audioRecorderRef.current?.abort();
             setMicError(msg);
             setMicState("idle");
             return;
           }
-          if (code === "network") {
-            setStatusNotice(LOCALES[languageRef.current].offlineNotice);
+          if (code === "network" || code === "aborted" || code === "unsupported") {
+            webSpeechFailedRef.current = true;
+            if (hasServerStt && recordedStream) {
+              setStatusNotice(
+                "Live captions unavailable here — recording audio for AI transcription when you finish."
+              );
+            } else if (code === "network") {
+              setStatusNotice(LOCALES[languageRef.current].offlineNotice);
+            }
           }
         },
         onEnd: () => {
           if (
             micStateRef.current === "listening" &&
             !isFinalizingListenRef.current &&
+            !webSpeechFailedRef.current &&
             hasSpeechDetectedRef.current &&
             (isCommandPhase || autoSubmitRef.current)
           ) {
@@ -998,10 +1137,13 @@ function InterviewRoomContent() {
         },
       });
 
-      if (!started) {
+      if (!started && !recordedStream) {
         audioRecorderRef.current?.abort();
         setMicState("idle");
         return;
+      }
+      if (!started) {
+        webSpeechFailedRef.current = true;
       }
     }
 
@@ -1012,34 +1154,12 @@ function InterviewRoomContent() {
       setElapsedSeconds(secs);
 
       if (phaseRef.current === "active") {
-        if (!hasSpeechDetectedRef.current && sttModeRef.current === "web_speech") {
-          if (secs >= 10 && silenceStageRef.current === 0) {
-            silenceStageRef.current = 1;
-            clearTimers();
-            sttControllerRef.current?.abort();
-            void audioRecorderRef.current?.stop(true);
-            setActiveMicStream(null);
-            setMicState("panel_speaking");
-            void speakAndListen(
-              LOCALES[languageRef.current].silenceTakeTime,
-              languageRef.current
-            );
-            return;
-          }
-          if (secs >= 20 && silenceStageRef.current === 1) {
-            silenceStageRef.current = 2;
-            awaitingRephraseRef.current = true;
-            clearTimers();
-            sttControllerRef.current?.abort();
-            void audioRecorderRef.current?.stop(true);
-            setActiveMicStream(null);
-            setMicState("panel_speaking");
-            void speakAndListen(
-              LOCALES[languageRef.current].silenceRephrase,
-              languageRef.current
-            );
-            return;
-          }
+        // Gentle non-disruptive notice after 14s of silence (never interrupts/wipes mic)
+        if (!hasSpeechDetectedRef.current && secs >= 14 && silenceStageRef.current === 0) {
+          silenceStageRef.current = 1;
+          setStatusNotice(
+            "Take your time — speak whenever ready, or tap Rephrase / Type below."
+          );
         }
 
         if (
@@ -1056,7 +1176,7 @@ function InterviewRoomContent() {
         }
       }
     }, 500);
-  }, [clearTimers, finalizeListening, speakAndListen, stopAudioPlayback]);
+  }, [attachRmsMonitor, clearTimers, finalizeListening, stopAudioPlayback]);
 
   useEffect(() => {
     startListeningRef.current = startListening;
@@ -1161,6 +1281,7 @@ function InterviewRoomContent() {
 
     return () => {
       cancelled = true;
+      bootStartedRef.current = false;
       haltRoomActivity(true);
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
@@ -1191,10 +1312,15 @@ function InterviewRoomContent() {
   }, [phase, turns, activeQuestion, liveFinalText, liveInterimText, setupPromptText]);
 
   const handleMicOrbPress = useCallback(() => {
+    unlockAudioPlayback();
+    setAutoplayBlocked(false);
     if (micState === "processing") return;
     if (micState === "panel_speaking") {
       stopPanelSpeech();
-      if (phase === "completed") {
+      setMicState("idle");
+      micStateRef.current = "idle";
+      if (phase === "completed" || (phase === "active" && activeQuestionRef.current)) {
+        setIsTypingMode(false);
         void startListening();
       }
       return;
@@ -1203,8 +1329,71 @@ function InterviewRoomContent() {
       void finalizeListening(false);
       return;
     }
+    setIsTypingMode(false);
     void startListening();
   }, [finalizeListening, micState, phase, startListening]);
+
+  const handleToggleTypingMode = useCallback(async () => {
+    unlockAudioPlayback();
+    if (micStateRef.current === "processing") return;
+
+    if (isTypingMode) {
+      setIsTypingMode(false);
+      return;
+    }
+
+    let seedText = (
+      latestPayloadRef.current.finalText ||
+      latestPayloadRef.current.interimText ||
+      ""
+    ).trim();
+
+    if (micStateRef.current === "listening") {
+      clearTimers();
+      rmsMonitorCleanupRef.current?.();
+      rmsMonitorCleanupRef.current = null;
+      const snap = sttControllerRef.current?.stop();
+      setActiveMicStream(null);
+      await (audioRecorderRef.current?.stop(true) ?? Promise.resolve(null));
+      if (!seedText && snap?.finalText) {
+        seedText = snap.finalText.trim();
+      }
+      setLiveFinalText("");
+      setLiveInterimText("");
+      setElapsedSeconds(0);
+      setMicState("idle");
+      micStateRef.current = "idle";
+    } else if (micStateRef.current === "panel_speaking") {
+      stopPanelSpeech();
+      setMicState("idle");
+      micStateRef.current = "idle";
+    }
+
+    if (seedText && !typedDraft.trim()) {
+      setTypedDraft(seedText);
+    }
+    setIsTypingMode(true);
+  }, [clearTimers, isTypingMode, typedDraft]);
+
+  const handleSubmitTypedAnswer = useCallback(async () => {
+    const cleaned = typedDraft.trim();
+    if (!cleaned || micStateRef.current === "processing") return;
+    unlockAudioPlayback();
+    setIsTypingMode(false);
+    setTypedDraft("");
+
+    const words = countWords(cleaned);
+    const approxSeconds = Math.max(4, Math.round((words / 130) * 60));
+    await processCapturedUtterance(
+      cleaned,
+      [],
+      1,
+      approxSeconds,
+      null,
+      "web_speech",
+      false
+    );
+  }, [processCapturedUtterance, typedDraft]);
 
   const handleToggleAudioTurn = useCallback(
     (turn: InterviewTurn) => {
@@ -1491,15 +1680,44 @@ function InterviewRoomContent() {
           </div>
         )}
 
-        {!webSpeechAvailable && sttMode === "web_speech" && (
+        {!webSpeechAvailable &&
+          sttMode === "web_speech" &&
+          !capabilities.geminiConfigured &&
+          !capabilities.wisprConfigured &&
+          !customGeminiKey.trim() &&
+          !customWisprKey.trim() && (
           <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50/90 backdrop-blur-md px-3.5 py-2.5 text-xs text-amber-900">
             <AlertTriangle className="h-4 w-4 shrink-0 text-amber-700 mt-0.5" />
             <span>{locale.unsupportedBrowserNotice}</span>
           </div>
         )}
 
+        {autoplayBlocked && phase === "active" && activeQuestion && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-300/80 bg-amber-50/90 backdrop-blur-md px-3.5 py-2 text-xs text-amber-950">
+            <span>
+              Browser muted automatic audio — tap <strong>Play Q{activeQuestion.questionNumber}</strong> to hear the panelist, or tap the mic to answer.
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                unlockAudioPlayback();
+                setAutoplayBlocked(false);
+                void speakAndListen(
+                  activeQuestion.text,
+                  language,
+                  activeQuestion.topic
+                );
+              }}
+              className="shrink-0 inline-flex items-center gap-1 rounded-full bg-stone-900 px-3 py-1 text-[11px] font-semibold text-amber-300 hover:bg-stone-800"
+            >
+              <Volume2 className="h-3 w-3" />
+              Play Q{activeQuestion.questionNumber}
+            </button>
+          </div>
+        )}
+
         {statusNotice && (
-          <div className="flex items-center justify-between gap-2 rounded-xl liquid-glass px-3.5 py-2.5 text-xs text-stone-700">
+          <div className="flex items-center justify-between gap-2 rounded-xl liquid-glass px-3.5 py-2 text-xs text-stone-700">
             <span>{statusNotice}</span>
             <button
               type="button"
@@ -1513,9 +1731,9 @@ function InterviewRoomContent() {
 
         {/* Active Interview Arena (Pinned Panel/Telemetry top -> Scrollable Conversation cleanly above Voice Dock) */}
         {phase !== "completed" && (
-          <div className="mx-auto w-full max-w-4xl flex-1 min-h-0 flex flex-col gap-3">
+          <div className="mx-auto w-full max-w-4xl flex-1 min-h-0 flex flex-col gap-2.5">
             {phase === "active" ? (
-              <div className="shrink-0 flex flex-col gap-2.5">
+              <div className="shrink-0 flex flex-col gap-2">
                 <PanelBoardStrip
                   activeTopic={activeQuestion?.topic}
                   coveredTopics={Array.from(
@@ -1527,7 +1745,7 @@ function InterviewRoomContent() {
                 />
 
                 <div className="grid grid-cols-3 gap-2">
-                  <div className="rounded-xl liquid-glass px-3 py-2 text-center">
+                  <div className="rounded-xl liquid-glass px-3 py-1.5 text-center">
                     <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
                       Turn
                     </p>
@@ -1536,7 +1754,7 @@ function InterviewRoomContent() {
                       {targetQuestions}
                     </p>
                   </div>
-                  <div className="rounded-xl liquid-glass px-3 py-2 text-center">
+                  <div className="rounded-xl liquid-glass px-3 py-1.5 text-center">
                     <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
                       Live Pace
                     </p>
@@ -1552,7 +1770,7 @@ function InterviewRoomContent() {
                           : "—"}
                     </p>
                   </div>
-                  <div className="rounded-xl liquid-glass px-3 py-2 text-center">
+                  <div className="rounded-xl liquid-glass px-3 py-1.5 text-center">
                     <p className="text-[10px] font-semibold uppercase tracking-wider text-stone-500">
                       Fillers So Far
                     </p>
@@ -1651,26 +1869,77 @@ function InterviewRoomContent() {
 
       {/* Bottom Voice Dock ("in the down" strictly below the conversation scroll arena) */}
       <footer
-        className={`relative z-30 shrink-0 px-3 pb-3 sm:px-6 ${
+        className={`relative z-30 shrink-0 px-3 pb-2.5 sm:px-6 ${
           phase === "completed" ? "mt-auto pt-1" : "pt-1"
         }`}
       >
-        <div className="mx-auto max-w-4xl rounded-3xl border liquid-glass-bar px-4 py-2.5">
+        <div className="mx-auto max-w-4xl rounded-3xl border liquid-glass-bar px-4 py-2">
           <div className="flex flex-col gap-1.5">
+            {isTypingMode && phase === "active" && activeQuestion && (
+              <div className="flex items-end gap-2 pb-1">
+                <textarea
+                  rows={2}
+                  value={typedDraft}
+                  onChange={(e) => setTypedDraft(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSubmitTypedAnswer();
+                    }
+                  }}
+                  placeholder="Type your interview response (Enter to submit)…"
+                  className="flex-1 resize-none rounded-2xl border border-stone-300/80 bg-white/85 px-3 py-2 text-sm text-stone-900 placeholder:text-stone-400 focus:outline-none focus:ring-2 focus:ring-amber-500"
+                />
+                <button
+                  type="button"
+                  disabled={!typedDraft.trim() || micState === "processing"}
+                  onClick={() => void handleSubmitTypedAnswer()}
+                  className="inline-flex h-10 items-center gap-1.5 rounded-2xl bg-stone-900 px-3.5 text-xs font-bold text-amber-300 hover:bg-stone-800 disabled:opacity-40"
+                >
+                  <Send className="h-3.5 w-3.5" />
+                  <span>Send</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setIsTypingMode(false)}
+                  className="inline-flex h-10 w-10 items-center justify-center rounded-2xl liquid-glass-subtle text-stone-600 hover:text-stone-900"
+                  aria-label="Close typed answer box"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+
             <AudioWaveform micState={micState} stream={activeMicStream} />
             <div className="flex items-center justify-between gap-2">
-              <div className="w-24 sm:w-32 flex justify-start">
+              <div className="w-24 sm:w-36 flex items-center justify-start gap-1">
                 {phase === "active" && activeQuestion ? (
-                  <button
-                    type="button"
-                    disabled={micState === "processing"}
-                    onClick={() => void handleRephraseCurrent()}
-                    className="inline-flex flex-col items-center gap-0.5 rounded-xl px-2.5 py-1.5 text-[11px] font-medium text-stone-700 hover:bg-white/70 disabled:opacity-50"
-                    aria-label="Rephrase question"
-                  >
-                    <HelpCircle className="h-4 w-4" />
-                    <span>Rephrase</span>
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      disabled={micState === "processing"}
+                      onClick={() => void handleRephraseCurrent()}
+                      className="inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium text-stone-700 hover:bg-white/70 disabled:opacity-50"
+                      aria-label="Rephrase question"
+                    >
+                      <HelpCircle className="h-4 w-4" />
+                      <span>Rephrase</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={micState === "processing"}
+                      onClick={() => void handleToggleTypingMode()}
+                      className={`inline-flex flex-col items-center gap-0.5 rounded-xl px-2 py-1 text-[11px] font-medium transition-colors disabled:opacity-50 ${
+                        isTypingMode
+                          ? "bg-amber-100/90 text-amber-900"
+                          : "text-stone-700 hover:bg-white/70"
+                      }`}
+                      aria-label="Type response instead of speaking"
+                    >
+                      <Keyboard className="h-4 w-4" />
+                      <span>Type</span>
+                    </button>
+                  </>
                 ) : phase === "completed" ? (
                   <button
                     type="button"
@@ -1709,7 +1978,7 @@ function InterviewRoomContent() {
                 onPress={handleMicOrbPress}
               />
 
-              <div className="w-24 sm:w-32 flex justify-end">
+              <div className="w-24 sm:w-36 flex justify-end">
                 {phase === "active" && turns.length > 0 ? (
                   <button
                     type="button"

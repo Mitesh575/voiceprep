@@ -74,6 +74,14 @@ async function callGeminiJson<T>(
     model
   )}:generateContent?key=${encodeURIComponent(apiKey)}`;
 
+  const generationConfig: Record<string, unknown> = {
+    temperature: 0.55,
+    responseMimeType: "application/json",
+  };
+  if (/gemini-(2\.5|3)/i.test(model)) {
+    generationConfig.thinkingConfig = { thinkingBudget: 0 };
+  }
+
   const res = await fetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -82,10 +90,7 @@ async function callGeminiJson<T>(
         parts: [{ text: systemInstruction }],
       },
       contents: [{ role: "user", parts: [{ text: prompt }] }],
-      generationConfig: {
-        temperature: 0.55,
-        responseMimeType: "application/json",
-      },
+      generationConfig,
     }),
     signal: AbortSignal.timeout(15000),
   });
